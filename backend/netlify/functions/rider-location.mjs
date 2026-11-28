@@ -1,7 +1,7 @@
 import { sb, json, body, err, userFromRequest, HttpError } from "./_lib.mjs";
 import { isCurrentAssignedRiderDelivery, isCurrentCustomerDelivery } from "./_rider-location-security.mjs";
 
-const ORS_DIRECTIONS_URL = "https://api.openrouteservice.org/v2/directions/driving-car/geojson";
+const ORS_DIRECTIONS_URL = "https://api.heigit.org/openrouteservice/v2/directions/driving-car/geojson";
 
 export default async request => {
   if (request.method === "OPTIONS") return new Response("", { status: 204 });

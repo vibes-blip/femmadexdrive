@@ -14,7 +14,7 @@ export function fetchGeocoding(url){
   const delay=Math.max(0,1100-(Date.now()-lastRequestAt));
   if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
   lastRequestAt=Date.now();
-  return fetch(url,{headers:{"User-Agent":"FemmaDexDrive/2.2 contact:femmadexmanagement@gmail.com","Accept-Language":"en"}});
+  return fetch(url,{headers:{"User-Agent":"FemmaDexDrive/2.2 contact:femmadexmanagement@gmail.com","Accept-Language":"en"},signal:AbortSignal.timeout(8000)});
  });
  requestQueue=request.then(()=>undefined,()=>undefined);
  return request;

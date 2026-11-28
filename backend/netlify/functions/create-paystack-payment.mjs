@@ -13,7 +13,7 @@ const paystack=async(path,opts={})=>{
 };
 
 export async function verifyReference(reference){
-  const d=await paystack(`/transaction/verify/${encodeURIComponent(reference)}`);
+  const d=await paystack(`/transaction/verify/${encodeURIComponent(reference)}`,{signal:AbortSignal.timeout(15000)});
   return d.data;
 }
 

@@ -73,7 +73,7 @@ test("homepage makes booking and AI help prominent and shows the current deliver
  assert.match(read("../../frontend/src/customer-care-chat.css"),/\.care-widget \.care-panel\{position:absolute/);
  assert.doesNotMatch(read("../../frontend/src/customer-care-chat.css"),/\.care-panel\{position:fixed;inset:0/);
  assert.match(bookingUi,/Your delivery draft is saved on this device/);
- assert.match(bookingUi,/Contact email \(for your Paystack receipt\)/);
+ assert.match(bookingUi,/Contact email \(for your  receipt\)/);
  assert.match(bookingUi,/src="\/images\/Logo-mark\.png"/);
  assert.match(bookingUi,/className="page admin-dashboard"/);
  assert.match(bookingUi,/className="admin-quick-nav"/);
@@ -301,7 +301,7 @@ test("recipient returns enforce custody, notification window and exact 45-percen
 test("quotes require and persist explicit terms acceptance before route creation",()=>{
  assert.match(read("../netlify/functions/quote.mjs"),/request\.termsAccepted!==true/);
  assert.match(read("../netlify/functions/quote.mjs"),/delivery_terms_acceptances/);
- assert.match(bookingUi,/termsVersion:DISPATCH_TERMS_VERSION,termsAccepted:true/);
+ assert.match(bookingUi,/termsVersion:DISPATCH_TERMS_VERSION,\s*termsAccepted:true/);
  assert.match(bookingUi,/I have read and agree to the/);
 });
 

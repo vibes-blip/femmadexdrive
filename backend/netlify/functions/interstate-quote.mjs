@@ -2,8 +2,10 @@ import {sb,json,body,err,userFromRequest,HttpError} from "./_lib.mjs";
 import {reverseGeocode} from "./_geocoding.mjs";
 import {resolvePackageSelection} from "./_package-selection.mjs";
 import {calculateInterstatePrice} from "./_interstate-pricing.mjs";
+import {validateRequestedPickupDate} from "./_pickup-scheduling.mjs";
+import {combineRouteGeometries,normalizeRouteGeometry} from "./_route-geometry.mjs";
 
-const ORS_DIRECTIONS_URL="https://api.openrouteservice.org/v2/directions/driving-car/geojson";
+const ORS_DIRECTIONS_URL="https://api.heigit.org/openrouteservice/v2/directions/driving-car/geojson";
 const DISPATCH_TERMS_VERSION="dispatch-terms-2026-10-12";
 const coordinate=(point,key,min,max)=>{
  const value=point?.[key];
@@ -33,16 +35,21 @@ async function routeLeg(from,to){
   console.error("OpenRouteService rejected an interstate route leg",{status:response.status});
   throw new HttpError("Unable to calculate the station delivery route. Please try again.",502);
  }
- let summary;
- try{summary=(await response.json()).features?.[0]?.properties?.summary}
+ let routeData;
+ try{routeData=await response.json()}
  catch(error){
   console.error("OpenRouteService returned invalid interstate route JSON",error.message);
   throw new HttpError("Unable to calculate the station delivery route. Please try again.",502);
  }
+ const summary=routeData.features?.[0]?.properties?.summary;
  if(!Number.isFinite(summary?.distance)||summary.distance<0||!Number.isFinite(summary?.duration)||summary.duration<0){
   throw new HttpError("A complete road route to the approved stations could not be calculated.",422);
  }
- return {distanceMeters:summary.distance,durationSeconds:summary.duration};
+ return {
+  distanceMeters:summary.distance,
+  durationSeconds:summary.duration,
+  geometry:normalizeRouteGeometry(routeData.features?.[0]?.geometry)
+ };
 }
 
 function operatingDelayDays(route,now=new Date()){
@@ -64,12 +71,57 @@ function operatingDelayDays(route,now=new Date()){
  return 7;
 }
 
+async function savedInterstateQuoteResponse(db,customerId,quoteRequestId){
+ const {data:order,error}=await db.from("orders").select("*")
+  .eq("customer_id",customerId)
+  .eq("quote_request_id",quoteRequestId)
+  .eq("journey_type","interstate")
+  .maybeSingle();
+ if(error){
+  console.error("Could not check for a previously saved interstate quote",{code:error.code,message:error.message});
+  throw new HttpError("Could not verify whether this interstate quote was already saved. Please retry safely.",503);
+ }
+ if(!order)return null;
+ const {data:review,error:reviewError}=await db.from("delivery_quote_reviews")
+  .select("suggested_price,pricing_breakdown")
+  .eq("order_id",order.id)
+  .eq("customer_id",customerId)
+  .single();
+ if(reviewError||!review){
+  console.error("Saved interstate quote has no verifiable review record",{orderId:order.id,code:reviewError?.code});
+  throw new HttpError("The saved interstate quote could not be verified. Please contact support.",503);
+ }
+ const distanceMeters=Number(order.distance_meters);
+ const durationSeconds=Number(order.duration_seconds);
+ return json({
+  order,coupon:null,journeyType:"interstate",serviceTier:order.service_tier,
+  distanceMeters,distanceKm:Number((distanceMeters/1000).toFixed(2)),
+  durationSeconds,durationMinutes:Math.ceil(durationSeconds/60),
+  suggestedPrice:Number(review.suggested_price),pricingBreakdown:review.pricing_breakdown,
+  pickupAddress:order.pickup_address,
+  destinationStation:order.destination_station_snapshot,
+  originStation:order.origin_station_snapshot,
+  transportPartner:order.interstate_route_snapshot?.transport_partner,
+  estimatedDeliveryMinDays:order.estimated_delivery_min_days,
+  estimatedDeliveryMaxDays:order.estimated_delivery_max_days,
+  pickupStateRequiresOperationsVerification:order.pickup_state_status!=="verified",
+  currency:"NGN",idempotentReplay:true
+ });
+}
+
 export default async request=>{
  if(request.method==="OPTIONS")return new Response("",{status:204});
  try{
   const user=await userFromRequest(request);
   const input=await body(request);
   if(!input||typeof input!=="object"||Array.isArray(input))throw new HttpError("Invalid interstate quote request.",400);
+  const quoteRequestId=String(input.quoteRequestId||"");
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(quoteRequestId)){
+   throw new HttpError("This quote request could not be verified. Refresh the booking form and try again.",400);
+  }
+  let requestedPickupDate;
+  try{requestedPickupDate=validateRequestedPickupDate(input.requestedPickupDate)}
+  catch(error){throw new HttpError(error.message,400)}
   if(input.termsAccepted!==true||input.termsVersion!==DISPATCH_TERMS_VERSION){
    throw new HttpError("Review and accept the current dispatch terms before requesting a quote.",400);
   }
@@ -97,6 +149,8 @@ export default async request=>{
    const {error:emailError}=await db.from("profiles").update({email}).eq("id",user.id);
    if(emailError)throw new HttpError("Could not save your contact email. Please try again.",503);
   }
+  const savedQuote=await savedInterstateQuoteResponse(db,user.id,quoteRequestId);
+  if(savedQuote)return savedQuote;
 
   const {data:route,error:routeError}=await db.from("delivery_routes").select("*")
    .eq("id",input.routeId).eq("active",true).maybeSingle();
@@ -181,6 +235,7 @@ export default async request=>{
   );
   const distanceMeters=routeToOrigin.distanceMeters+stationTransfer.distanceMeters;
   const durationSeconds=routeToOrigin.durationSeconds+stationTransfer.durationSeconds;
+  const roadRouteGeometry=combineRouteGeometries(routeToOrigin.geometry,stationTransfer.geometry);
   if(distanceMeters<=0)throw new HttpError("A positive road distance to the selected stations could not be calculated.",422);
   if(route.maximum_distance_km!==null&&distanceMeters/1000>Number(route.maximum_distance_km)){
    throw new HttpError("The calculated road route exceeds the approved station route's distance limit.",422);
@@ -203,6 +258,8 @@ export default async request=>{
   if(couponCode){
    const {data:claimId,error}=await db.rpc("reserve_delivery_coupon",{p_customer_id:user.id,p_code:couponCode});
    if(error||typeof claimId!=="string"){
+    const savedAfterCouponRace=await savedInterstateQuoteResponse(db,user.id,quoteRequestId);
+    if(savedAfterCouponRace)return savedAfterCouponRace;
     console.error("Interstate delivery coupon reservation failed",error?.message||"No claim returned");
     throw new HttpError(error?.message||"The coupon could not be reserved. Please try again.",400);
    }
@@ -220,7 +277,14 @@ export default async request=>{
    p_distance_meters:distanceMeters,p_duration_seconds:durationSeconds,p_suggested_price:priced.price,
    p_min_delivery_days:minDeliveryDays,p_max_delivery_days:maxDeliveryDays
   };
-  const {data:order,error:orderError}=await db.rpc("create_interstate_delivery_quote",orderArgs);
+  const {data:quoteResult,error:orderError}=await db.rpc("create_interstate_delivery_quote_with_request_id",{
+   p_customer_id:user.id,
+   p_quote_request_id:quoteRequestId,
+   p_requested_pickup_date:requestedPickupDate,
+   p_route_geometry:roadRouteGeometry,
+   p_quote_args:orderArgs
+  });
+  const order=quoteResult?.order;
   if(orderError||!order?.id){
    if(couponClaimId){
     const {error:releaseError}=await db.rpc("release_delivery_coupon_reservation",{p_claim_id:couponClaimId});
@@ -228,6 +292,25 @@ export default async request=>{
    }
    console.error("Interstate delivery quote could not be persisted",orderError?.message||"No order returned");
    throw new HttpError(orderError?.message||"The interstate delivery quote could not be saved.",503);
+  }
+  const {data:review,error:reviewError}=await db.from("delivery_quote_reviews")
+   .select("suggested_price,pricing_breakdown")
+   .eq("order_id",order.id)
+   .eq("customer_id",user.id)
+   .single();
+  if(reviewError||!review){
+   if(couponClaimId){
+    const {error:releaseError}=await db.rpc("release_delivery_coupon_reservation",{p_claim_id:couponClaimId});
+    if(releaseError)console.error("Could not release coupon after interstate quote verification failed",releaseError.message);
+   }
+   console.error("Persisted interstate quote review could not be verified",{orderId:order.id,code:reviewError?.code});
+   throw new HttpError(`Quote ${order.tracking_number} was saved, but its price summary could not be verified. Contact support before retrying.`,503);
+  }
+  const idempotentReplay=quoteResult.idempotentReplay===true;
+  if(idempotentReplay&&couponClaimId){
+   const {error:releaseError}=await db.rpc("release_delivery_coupon_reservation",{p_claim_id:couponClaimId});
+   if(releaseError)console.error("Could not release duplicate interstate quote coupon reservation",releaseError.message);
+   couponClaimId=null;
   }
   let coupon=null;
   if(couponClaimId){
@@ -245,13 +328,13 @@ export default async request=>{
   if(termsLinkError)throw new HttpError(`Quote ${order.tracking_number} was saved, but its terms record could not be linked. Contact support.`,503);
   return json({
    order,coupon,journeyType:"interstate",serviceTier:input.serviceTier,
-   distanceMeters,distanceKm:Number((distanceMeters/1000).toFixed(2)),
-   durationSeconds,durationMinutes:Math.ceil(durationSeconds/60),
-   suggestedPrice:priced.price,pricingBreakdown:priced.breakdown,
+   distanceMeters:Number(order.distance_meters),distanceKm:Number((Number(order.distance_meters)/1000).toFixed(2)),
+   durationSeconds:Number(order.duration_seconds),durationMinutes:Math.ceil(Number(order.duration_seconds)/60),
+   suggestedPrice:Number(review.suggested_price),pricingBreakdown:review.pricing_breakdown||priced.breakdown,
    pickupAddress,destinationStation:order.destination_station_snapshot,
    originStation:order.origin_station_snapshot,transportPartner:route.transport_partner,
    estimatedDeliveryMinDays:minDeliveryDays,estimatedDeliveryMaxDays:maxDeliveryDays,
-   pickupStateRequiresOperationsVerification:true,currency:"NGN"
+   pickupStateRequiresOperationsVerification:true,currency:"NGN",idempotentReplay
   });
  }catch(error){
   if(!(error instanceof HttpError))console.error("Interstate delivery quote failed",error.message);

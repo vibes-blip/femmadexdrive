@@ -1,7 +1,7 @@
 const activeStatuses = ["accepted", "picked_up", "on_the_way", "at_door", "delivered"];
 const routeCheckFreshMs = 120_000;
 const locationFreshMs = 120_000;
-const directionsUrl = "https://api.openrouteservice.org/v2/directions/driving-car/geojson";
+const directionsUrl = "https://api.heigit.org/openrouteservice/v2/directions/driving-car/geojson";
 const queryPageSize = 1000;
 
 const validPoint = (lat, lng) =>

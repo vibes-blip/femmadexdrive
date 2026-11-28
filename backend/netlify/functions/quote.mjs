@@ -1,8 +1,11 @@
 import {sb,json,body,err,userFromRequest,HttpError} from "./_lib.mjs";
 import {reverseGeocode} from "./_geocoding.mjs";
 import {calculatePriceForDeliverySpeed,calculateSuggestedPrice,resolvePackageSelection} from "./_package-selection.mjs";
+import {validateRequestedPickupDate} from "./_pickup-scheduling.mjs";
+import {classifyRouteFailure,inspectRouteProviderError,routeFailureMessage,routeFailureStatus} from "./_openrouteservice-errors.mjs";
+import {normalizeRouteGeometry} from "./_route-geometry.mjs";
 
-const ORS_DIRECTIONS_URL="https://api.openrouteservice.org/v2/directions/driving-car/geojson";
+const ORS_DIRECTIONS_URL="https://api.heigit.org/openrouteservice/v2/directions/driving-car/geojson";
 const DISPATCH_TERMS_VERSION="dispatch-terms-2026-10-12";
 const coordinate=(point,key,min,max)=>{
  const value=point?.[key];
@@ -34,12 +37,58 @@ async function releaseCouponReservation(db,claimId){
  }
 }
 
+async function savedQuoteResponse(db,customerId,quoteRequestId){
+ const {data:order,error}=await db.from("orders").select("*")
+  .eq("customer_id",customerId)
+  .eq("quote_request_id",quoteRequestId)
+  .in("journey_type",["local","same_state"])
+  .maybeSingle();
+ if(error){
+  console.error("Could not check for a previously saved quote",{code:error.code,message:error.message});
+  throw new HttpError("Could not verify whether this quote was already saved. Please retry safely.",503);
+ }
+ if(!order)return null;
+ const {data:review,error:reviewError}=await db.from("delivery_quote_reviews")
+  .select("suggested_price")
+  .eq("order_id",order.id)
+  .eq("customer_id",customerId)
+  .single();
+ if(reviewError||!review){
+  console.error("Saved quote has no verifiable review record",{orderId:order.id,code:reviewError?.code});
+  throw new HttpError("The saved delivery quote could not be verified. Please contact support.",503);
+ }
+ const distanceMeters=Number(order.distance_meters);
+ const durationSeconds=Number(order.duration_seconds);
+ return json({
+  order,
+  distanceMeters,
+  distanceKm:Number((distanceMeters/1000).toFixed(2)),
+  durationSeconds,
+  durationMinutes:Math.ceil(durationSeconds/60),
+  deliverySpeed:order.delivery_speed||"standard",
+  standardSuggestedPrice:Number(review.suggested_price),
+  suggestedPrice:Number(review.suggested_price),
+  priceMultiplier:order.package_category==="bulky"?4:order.delivery_speed==="fast"?2:1,
+  deliveryDeadlineHours:order.delivery_speed==="fast"?2:null,
+  coupon:null,
+  currency:"NGN",
+  idempotentReplay:true
+ });
+}
+
 export default async req=>{
  if(req.method==="OPTIONS")return new Response("",{status:204});
  try{
   const user=await userFromRequest(req);
   const request=await body(req);
   if(!request||typeof request!=="object"||Array.isArray(request))throw new HttpError("Invalid delivery quote request.",400);
+  const quoteRequestId=String(request.quoteRequestId||"");
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(quoteRequestId)){
+   throw new HttpError("This quote request could not be verified. Refresh the booking form and try again.",400);
+  }
+  let requestedPickupDate;
+  try{requestedPickupDate=validateRequestedPickupDate(request.requestedPickupDate)}
+  catch(error){throw new HttpError(error.message,400)}
   const deliverySpeed=request.deliverySpeed===undefined?"standard":request.deliverySpeed;
   if(!["standard","fast"].includes(deliverySpeed))throw new HttpError("Select a valid delivery speed.",400);
   if(request.termsAccepted!==true||request.termsVersion!==DISPATCH_TERMS_VERSION){
@@ -63,6 +112,8 @@ export default async req=>{
     throw new HttpError("Could not save your contact email. Please try again.",503);
    }
   }
+  const savedQuote=await savedQuoteResponse(db,user.id,quoteRequestId);
+  if(savedQuote)return savedQuote;
   const {data:termsAcceptance,error:termsError}=await db.from("delivery_terms_acceptances").insert({
    customer_id:user.id,
    terms_version:DISPATCH_TERMS_VERSION
@@ -133,31 +184,42 @@ export default async req=>{
     body:JSON.stringify({
      coordinates:[[pickupLongitude,pickupLatitude],[dropoffLongitude,dropoffLatitude]],
      instructions:false
-    })
+    }),
+    signal:AbortSignal.timeout(12000)
    });
   }catch(routeError){
-   console.error("OpenRouteService request failed",routeError.message);
-   throw new HttpError("Unable to calculate the delivery route. Please try again.",502);
+   const failureType=routeError?.name==="AbortError"||routeError?.name==="TimeoutError"?"timeout":"network";
+   console.error("OpenRouteService route request failed",{failureType});
+   throw new HttpError(routeFailureMessage(failureType),failureType==="timeout"?504:502);
   }
 
   if(!routeResponse.ok){
-   console.error("OpenRouteService rejected the route request",{status:routeResponse.status});
-   throw new HttpError("Unable to calculate the delivery route. Please try again.",502);
+   const providerError=await inspectRouteProviderError(routeResponse);
+   const failureCategory=classifyRouteFailure(routeResponse.status,providerError.message);
+   console.error("OpenRouteService rejected the route request",{
+    status:routeResponse.status,
+    failureCategory,
+    providerCode:providerError.code
+   });
+   throw new HttpError(routeFailureMessage(failureCategory),routeFailureStatus(failureCategory));
   }
 
   let routeData;
   try{
    routeData=await routeResponse.json();
   }catch(parseError){
-   console.error("OpenRouteService returned invalid route JSON",parseError.message);
-   throw new HttpError("Unable to calculate the delivery route. Please try again.",502);
+   console.error("OpenRouteService returned invalid route JSON",{failureCategory:"invalid_success_response"});
+   throw new HttpError("The route service returned an invalid response. Please try again shortly.",502);
   }
   const summary=routeData.features?.[0]?.properties?.summary;
+  const roadRouteGeometry=normalizeRouteGeometry(routeData.features?.[0]?.geometry);
   const distanceMeters=summary?.distance;
   const durationSeconds=summary?.duration;
   if(typeof distanceMeters!=="number"||!Number.isFinite(distanceMeters)||distanceMeters<0||typeof durationSeconds!=="number"||!Number.isFinite(durationSeconds)||durationSeconds<0){
-   console.error("OpenRouteService response did not contain a valid route summary");
-   throw new HttpError("Unable to calculate the delivery route. Please try again.",502);
+   console.error("OpenRouteService response did not contain a valid route summary",{
+    failureCategory:"route_not_found"
+   });
+   throw new HttpError("A road route could not be found for the selected locations. Please check the map points and try again.",422);
   }
 
   const distanceKm=distanceMeters/1000;
@@ -171,6 +233,8 @@ export default async req=>{
     p_code:couponCode
    });
    if(couponError){
+    const savedAfterCouponRace=await savedQuoteResponse(db,user.id,quoteRequestId);
+    if(savedAfterCouponRace)return savedAfterCouponRace;
     console.error("Delivery coupon could not be reserved",{code:couponError.code,message:couponError.message});
     if(couponError.code==="PGRST202"||couponError.code==="42883"){
      throw new HttpError("Coupon checkout is not ready. Contact FemmaDexDrive support before submitting this quote.",503);
@@ -180,30 +244,36 @@ export default async req=>{
    if(typeof claimId!=="string")throw new HttpError("The coupon was not reserved. Please try again.",503);
    couponClaimId=claimId;
   }
-  const {data:order,error}=await db.rpc("create_delivery_quote_with_options",{
+  const {data:quoteResult,error}=await db.rpc("create_delivery_quote_with_request_id",{
    p_customer_id:user.id,
-   p_pickup_address:pickupAddress,
-   p_pickup_latitude:pickupLatitude,
-   p_pickup_longitude:pickupLongitude,
-   p_dropoff_address:dropoffAddress,
-   p_dropoff_latitude:dropoffLatitude,
-   p_dropoff_longitude:dropoffLongitude,
-   p_recipient_name:recipientName,
-   p_recipient_phone:String(request.recipientPhone||"").trim().slice(0,40)||null,
-   p_goods_description:description,
-   p_weight_kg:measurements.weightKg,
-   p_length_cm:measurements.lengthCm,
-   p_width_cm:measurements.widthCm,
-   p_height_cm:measurements.heightCm,
-   p_package_size:packageSize,
-   p_package_category:packageCategory,
-   p_vehicle_type:vehicleType,
-   p_distance_meters:distanceMeters,
-   p_duration_seconds:durationSeconds,
-   p_suggested_price:suggestedPrice,
-   p_requires_manual_review:requiresManualReview,
-   p_delivery_speed:deliverySpeed
+   p_quote_request_id:quoteRequestId,
+   p_requested_pickup_date:requestedPickupDate,
+   p_route_geometry:roadRouteGeometry,
+   p_quote_args:{
+    p_pickup_address:pickupAddress,
+    p_pickup_latitude:pickupLatitude,
+    p_pickup_longitude:pickupLongitude,
+    p_dropoff_address:dropoffAddress,
+    p_dropoff_latitude:dropoffLatitude,
+    p_dropoff_longitude:dropoffLongitude,
+    p_recipient_name:recipientName,
+    p_recipient_phone:String(request.recipientPhone||"").trim().slice(0,40)||null,
+    p_goods_description:description,
+    p_weight_kg:measurements.weightKg,
+    p_length_cm:measurements.lengthCm,
+    p_width_cm:measurements.widthCm,
+    p_height_cm:measurements.heightCm,
+    p_package_size:packageSize,
+    p_package_category:packageCategory,
+    p_vehicle_type:vehicleType,
+    p_distance_meters:distanceMeters,
+    p_duration_seconds:durationSeconds,
+    p_suggested_price:suggestedPrice,
+    p_requires_manual_review:requiresManualReview,
+    p_delivery_speed:deliverySpeed
+   }
   });
+  const order=quoteResult?.order;
   if(error){
    await releaseCouponReservation(db,couponClaimId);
    console.error("Delivery quote persistence failed",{code:error.code,message:error.message});
@@ -216,6 +286,21 @@ export default async req=>{
    await releaseCouponReservation(db,couponClaimId);
    console.error("Delivery quote RPC returned no persisted order ID");
    throw new HttpError("Could not confirm that the delivery quote was saved. Please contact support before retrying.",502);
+  }
+  const {data:review,error:reviewError}=await db.from("delivery_quote_reviews")
+   .select("suggested_price")
+   .eq("order_id",order.id)
+   .eq("customer_id",user.id)
+   .single();
+  if(reviewError||!review){
+   await releaseCouponReservation(db,couponClaimId);
+   console.error("Persisted quote review could not be verified",{orderId:order.id,code:reviewError?.code});
+   throw new HttpError(`Quote ${order.tracking_number} was saved, but its price summary could not be verified. Contact support before retrying.`,503);
+  }
+  const idempotentReplay=quoteResult.idempotentReplay===true;
+  if(idempotentReplay&&couponClaimId){
+   await releaseCouponReservation(db,couponClaimId);
+   couponClaimId=null;
   }
   let coupon=null;
   if(couponClaimId){
@@ -243,16 +328,17 @@ export default async req=>{
    order,
    pickup,
    dropoff,
-   distanceMeters,
-   distanceKm:Number(distanceKm.toFixed(2)),
-   durationSeconds,
-   durationMinutes:Math.ceil(durationSeconds/60),
+   distanceMeters:Number(order.distance_meters),
+   distanceKm:Number((Number(order.distance_meters)/1000).toFixed(2)),
+   durationSeconds:Number(order.duration_seconds),
+   durationMinutes:Math.ceil(Number(order.duration_seconds)/60),
    deliverySpeed,
    standardSuggestedPrice,
-   suggestedPrice,
+   suggestedPrice:Number(review.suggested_price),
    priceMultiplier:packageCategory==="bulky"?4:deliverySpeed==="fast"?2:1,
    deliveryDeadlineHours:deliverySpeed==="fast"?2:null,
    coupon,
+   idempotentReplay,
    currency:"NGN"
   });
  }catch(error){

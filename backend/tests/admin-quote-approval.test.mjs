@@ -27,7 +27,8 @@ test("operations can approve a valid quote by setting its price in one step",()=
  assert.match(priceUpdate,/insert into public\.order_events/);
  assert.match(app,/supabase\.rpc\("get_admin_delivery_quote"/);
  assert.match(app,/supabase\.rpc\("approve_delivery_quote"/);
- assert.match(app,/toast\("Price approved and customer payment enabled\."\);load\(\)/);
+ assert.match(app,/toast\("Price approval and saved customer price verified\."\);void load\(\)/);
+ assert.match(app,/Number\(verifiedOrder\.final_price\)!==Number\(verifiedReview\.approved_price\)/);
 });
 
 test("an approved or awaiting-payment delivery exposes secure checkout to its customer",()=>{
