@@ -25,6 +25,13 @@ const OSM_STYLE={
  layers:[{id:"openstreetmap-raster",type:"raster",source:"openstreetmap",paint:{"raster-fade-duration":0}}]
 };
 const validPoint=(lat,lng)=>lat!==null&&lat!==undefined&&lat!==""&&lng!==null&&lng!==undefined&&lng!==""&&Number.isFinite(Number(lat))&&Number(lat)>=-90&&Number(lat)<=90&&Number.isFinite(Number(lng))&&Number(lng)>=-180&&Number(lng)<=180;
+const validRouteGeometry=geometry=>{
+ if(!geometry||!["LineString","MultiLineString"].includes(geometry.type))return null;
+ const lines=geometry.type==="LineString"?[geometry.coordinates]:geometry.coordinates;
+ if(!Array.isArray(lines)||!lines.length||lines.some(line=>!Array.isArray(line)||line.length<2))return null;
+ if(lines.some(line=>line.some(point=>!Array.isArray(point)||!validPoint(point[1],point[0]))))return null;
+ return geometry;
+};
 export function locationUnavailableMessage(){
  if(typeof window!=="undefined"&&!window.isSecureContext)return "Browser location requires a secure HTTPS connection. Enter an address or choose a location on the map instead.";
  if(typeof navigator==="undefined"||!navigator.geolocation)return "Location is not available in this browser. Enter an address or choose a location on the map instead.";
@@ -424,6 +431,7 @@ export function DeliveryLocationMap({order,riderLocation,onClose,stationRoute=nu
  const dropoffAddress=order.dropoff_address;
  const riderLatitude=riderLocation?.lat;
  const riderLongitude=riderLocation?.lng;
+ const routeGeometry=validRouteGeometry(order.route_geometry);
  useEffect(()=>{
   if(!validPoint(pickupLatitude,pickupLongitude)||!validPoint(dropoffLatitude,dropoffLongitude)){setError("This delivery has no verified pickup and delivery coordinates.");return}
   const pickup={lat:Number(pickupLatitude),lng:Number(pickupLongitude)};
@@ -438,6 +446,23 @@ export function DeliveryLocationMap({order,riderLocation,onClose,stationRoute=nu
     instance=new maplibregl.Map({container:container.current,style:OSM_STYLE,center:[delivery.lng,delivery.lat],zoom:12,renderWorldCopies:false});
     instance.addControl(new maplibregl.NavigationControl({showCompass:true}),"top-right");
     instance.on("load",()=>{
+     if(routeGeometry){
+      try{
+       instance.addSource("delivery-road-route",{
+        type:"geojson",
+        data:{type:"Feature",geometry:routeGeometry,properties:{}}
+       });
+       instance.addLayer({
+        id:"delivery-road-route-line",
+        type:"line",
+        source:"delivery-road-route",
+        layout:{"line-join":"round","line-cap":"round"},
+        paint:{"line-color":"#d946a6","line-width":5,"line-opacity":0.88}
+       });
+      }catch(routeError){
+       setError("The saved road route could not be drawn. Verified delivery locations are shown instead.");
+      }
+     }
      const points=stationRoute?[
       {point:pickup,label:`Sender doorstep pickup: ${pickupAddress}`,color:"#2563eb"},
       {point:{lat:Number(stationRoute.origin.latitude),lng:Number(stationRoute.origin.longitude)},
@@ -452,6 +477,8 @@ export function DeliveryLocationMap({order,riderLocation,onClose,stationRoute=nu
       points.push({point:{lat:Number(riderLatitude),lng:Number(riderLongitude)},label:"Your last shared rider location",color:"#16a34a"});
      }
      const bounds=new maplibregl.LngLatBounds();
+     const routeLines=routeGeometry?.type==="LineString"?[routeGeometry.coordinates]:routeGeometry?.coordinates||[];
+     for(const line of routeLines)for(const coordinates of line)bounds.extend(coordinates);
      for(const item of points){
       const coordinates=[item.point.lng,item.point.lat];
       bounds.extend(coordinates);
@@ -467,11 +494,11 @@ export function DeliveryLocationMap({order,riderLocation,onClose,stationRoute=nu
    if(!cancelled)setError(mapError.message||"The delivery map could not be opened.");
   });
   return()=>{cancelled=true;instance?.remove()};
- },[pickupLatitude,pickupLongitude,pickupAddress,dropoffLatitude,dropoffLongitude,dropoffAddress,riderLatitude,riderLongitude,stationRoute]);
+ },[pickupLatitude,pickupLongitude,pickupAddress,dropoffLatitude,dropoffLongitude,dropoffAddress,riderLatitude,riderLongitude,stationRoute,routeGeometry]);
 
  return <div className="modal map-modal" onClick={onClose}>
   <section className="map-card osm-map-card" onClick={event=>event.stopPropagation()}>
-   <div className="map-heading"><div><b>{stationRoute?"Interstate station route":"Delivery locations"}</b><small>{stationRoute?"The sender pickup and admin-approved station coordinates are shown separately. The destination station is the collection point.":"Map uses the verified coordinates saved for this assigned delivery."}</small></div><button className="close" onClick={onClose} aria-label="Close map"><X/></button></div>
+   <div className="map-heading"><div><b>{stationRoute?"Interstate station route":routeGeometry?"Verified road route":"Delivery locations"}</b><small>{stationRoute?"The sender pickup and admin-approved station coordinates are shown separately. The destination station is the collection point.":routeGeometry?"The pink line shows the road route returned by the routing provider; pins mark the verified locations.":"No saved road-route geometry is available for this delivery; verified location pins are shown."}</small></div><button className="close" onClick={onClose} aria-label="Close map"><X/></button></div>
    {error&&<div className="address-error" role="alert">{error}</div>}
    <div className="osm-map-canvas delivery-map-canvas" ref={container} aria-label="Map showing delivery locations"/>
    <div className="notice delivery-pin-details">

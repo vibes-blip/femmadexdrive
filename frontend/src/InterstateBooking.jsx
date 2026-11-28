@@ -1,10 +1,12 @@
-import React,{useEffect,useMemo,useState} from "react";
+import React,{useEffect,useMemo,useRef,useState} from "react";
 import {ArrowRight,MapPin,Truck} from "lucide-react";
 import {Address,DeliveryLocationMap} from "./MapboxLocation.jsx";
 import {apiUrl} from "./api.js";
+import {createQuoteRequestId} from "./quote-request-id.js";
+import PickupSchedule,{formatPickupDate,requestedPickupDate} from "./PickupSchedule.jsx";
 
 const states=["Abia","Adamawa","Akwa Ibom","Anambra","Bauchi","Bayelsa","Benue","Borno","Cross River","Delta","Ebonyi","Edo","Ekiti","Enugu","FCT","Gombe","Imo","Jigawa","Kaduna","Kano","Katsina","Kebbi","Kogi","Kwara","Lagos","Nasarawa","Niger","Ogun","Ondo","Osun","Oyo","Plateau","Rivers","Sokoto","Taraba","Yobe","Zamfara"];
-const blankForm={pickup:"",pickupCoordinates:null,pickupState:"",destinationState:"",destinationCity:"",routeId:"",packageCategory:"small",serviceTier:"standard",description:"",recipientName:"",recipientPhone:"",customerEmail:"",weightKg:"",lengthCm:"",widthCm:"",heightCm:"",couponCode:""};
+const blankForm={pickup:"",pickupCoordinates:null,pickupState:"",destinationState:"",destinationCity:"",routeId:"",packageCategory:"small",serviceTier:"standard",description:"",recipientName:"",recipientPhone:"",customerEmail:"",weightKg:"",lengthCm:"",widthCm:"",heightCm:"",couponCode:"",pickupSchedule:"same-day",scheduledPickupDate:""};
 const numberOrNull=value=>value===""?null:Number(value);
 const money=value=>`₦${Number(value||0).toLocaleString()}`;
 const cityName=route=>route.destination_station?.city||"";
@@ -20,6 +22,9 @@ export default function InterstateBooking({supabase,session,open,toast,onCreated
  const [mapOpen,setMapOpen]=useState(false);
  const [error,setError]=useState("");
  const [draftReady,setDraftReady]=useState(false);
+ const quoteRequestIdRef=useRef(null);
+ const quoteSnapshotRef=useRef(null);
+ const quoteSubmittingRef=useRef(false);
  const draftKey=`fddInterstateDraft:${session?.user?.id||"guest"}`;
 
  useEffect(()=>{
@@ -29,6 +34,8 @@ export default function InterstateBooking({supabase,session,open,toast,onCreated
    try{
     const draft=JSON.parse(saved);
     if(!draft?.form||typeof draft.form!=="object")throw new Error("Saved interstate draft is invalid.");
+    quoteRequestIdRef.current=typeof draft.quoteRequestId==="string"?draft.quoteRequestId:null;
+    quoteSnapshotRef.current=draft.quoteRequestSnapshot||JSON.stringify(draft.form);
     setForm(current=>({...current,...draft.form}));
     if(session&&!sessionStorage.getItem(draftKey)){
      sessionStorage.setItem(draftKey,saved);
@@ -45,7 +52,12 @@ export default function InterstateBooking({supabase,session,open,toast,onCreated
 
  useEffect(()=>{
   if(!draftReady||quote)return;
-  try{sessionStorage.setItem(draftKey,JSON.stringify({form,savedAt:Date.now()}))}
+  const snapshot=JSON.stringify(form);
+  if(quoteSnapshotRef.current!==null&&quoteSnapshotRef.current!==snapshot){
+   quoteRequestIdRef.current=null;
+  }
+  quoteSnapshotRef.current=snapshot;
+  try{sessionStorage.setItem(draftKey,JSON.stringify({form,savedAt:Date.now(),quoteRequestId:quoteRequestIdRef.current,quoteRequestSnapshot:snapshot}))}
   catch(storageError){toast(`Could not save the interstate draft: ${storageError.message}`)}
  },[draftReady,form,quote,draftKey,toast]);
 
@@ -101,7 +113,7 @@ export default function InterstateBooking({supabase,session,open,toast,onCreated
  const selectDestinationCity=value=>{setForm(current=>({...current,destinationCity:value,routeId:""}));setQuote(null)};
  const prepareQuote=async event=>{
   event.preventDefault();
-  if(loadingQuote)return;
+  if(loadingQuote||quoteSubmittingRef.current)return;
   if(!session){
    try{sessionStorage.setItem(draftKey,JSON.stringify({form,savedAt:Date.now()}))}
    catch(storageError){return setError(`Could not save your draft before signing in: ${storageError.message}`)}
@@ -110,11 +122,18 @@ export default function InterstateBooking({supabase,session,open,toast,onCreated
    return;
   }
   if(!termsAccepted)return setError("Review and accept the dispatch terms before requesting a quote.");
+  if(!requestedPickupDate(form.pickupSchedule,form.scheduledPickupDate))return setError("Choose a future pickup date before requesting a quote.");
   if(!form.pickup||!form.pickupCoordinates)return setError("Select and confirm the sender's exact pickup address and map point.");
   if(!form.pickupState)return setError("Select the sender's pickup state. Operations will verify it before approving the price.");
   if(!form.destinationState||!form.destinationCity||!selectedRoute)return setError("Choose an active destination state, city and approved pickup station.");
   if(!form.description.trim()||!form.recipientName.trim())return setError("Enter package details and the recipient's name.");
   if(!form.weightKg||!Number.isFinite(Number(form.weightKg))||Number(form.weightKg)<=0)return setError("Enter a positive package weight so station and vehicle capacity can be checked.");
+  quoteSubmittingRef.current=true;
+  const quoteRequestId=quoteRequestIdRef.current||createQuoteRequestId();
+  quoteRequestIdRef.current=quoteRequestId;
+  const quoteRequestSnapshot=JSON.stringify(form);
+  try{sessionStorage.setItem(draftKey,JSON.stringify({form,savedAt:Date.now(),quoteRequestId,quoteRequestSnapshot}))}
+  catch(storageError){console.error("Could not persist the interstate quote request ID for safe retries",storageError.message)}
   setLoadingQuote(true);
   setError("");
   try{
@@ -129,6 +148,8 @@ export default function InterstateBooking({supabase,session,open,toast,onCreated
      destinationCity:form.destinationCity,
      pickupAddress:form.pickup.trim(),
      pickupCoordinates:form.pickupCoordinates,
+     requestedPickupDate:requestedPickupDate(form.pickupSchedule,form.scheduledPickupDate),
+     quoteRequestId,
      packageCategory:form.packageCategory,
      serviceTier:form.serviceTier,
      description:form.description,
@@ -149,9 +170,10 @@ export default function InterstateBooking({supabase,session,open,toast,onCreated
    setQuote(data);
    onCreated?.(data.order);
    sessionStorage.removeItem(draftKey);
+   quoteRequestIdRef.current=null;
    toast("Interstate quote submitted. Operations must verify the pickup state and price before payment.");
   }catch(requestError){setError(requestError.message)}
-  finally{setLoadingQuote(false)}
+  finally{quoteSubmittingRef.current=false;setLoadingQuote(false)}
  };
  const mappedOrder=selectedRoute&&form.pickupCoordinates?{
   pickup_latitude:form.pickupCoordinates.lat,
@@ -173,6 +195,7 @@ export default function InterstateBooking({supabase,session,open,toast,onCreated
   <form className="form" onSubmit={prepareQuote}>
    <Address label="Sender's exact doorstep pickup address" value={form.pickup} coordinates={form.pickupCoordinates} onChange={changePickup} onSelect={pickPickup}/>
    <p className="package-choice-help">Enter the sender's real doorstep address above, then select the state they are actually in. The sender is not asked to travel to a bus terminal; approved stations are selected separately below.</p>
+   <PickupSchedule idPrefix="interstate-pickup" mode={form.pickupSchedule} date={form.scheduledPickupDate} onChange={(pickupSchedule,scheduledPickupDate)=>{setForm(current=>({...current,pickupSchedule,scheduledPickupDate}));setQuote(null);setError("")}}/>
    <label>Sender pickup state (selected by you; Operations verifies it)<select value={form.pickupState} onChange={event=>{update("pickupState",event.target.value);update("routeId","")}} required>
     <option value="">Select pickup state</option>{states.map(state=><option key={state}>{state}</option>)}
    </select></label>
@@ -230,6 +253,7 @@ export default function InterstateBooking({supabase,session,open,toast,onCreated
    <span className="eyebrow">INTERSTATE QUOTE · AWAITING OPERATIONS</span>
    <h3>{money(quote.suggestedPrice)} suggested</h3>
    <p>{quote.distanceKm} km road route · {quote.durationMinutes} driving minutes (route travel only)</p>
+   <p><b>Requested pickup:</b> {formatPickupDate(quote.order.requested_pickup_date)}</p>
    <p>Estimated delivery: {quote.estimatedDeliveryMinDays}–{quote.estimatedDeliveryMaxDays} days, subject to the approved route schedule.</p>
    <p><b>Sender pickup:</b> {quote.order.pickup_address}</p>
    <p><b>Destination collection:</b> {quote.destinationStation?.name} · {quote.destinationStation?.address}</p>

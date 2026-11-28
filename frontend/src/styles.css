@@ -36,7 +36,7 @@ main.page,.landing{position:relative}.landing h1,.hero h1{color:var(--royal)}.la
 .setup{background:#fff;border-color:var(--line);box-shadow:var(--shadow)}.setup pre{background:#faf8ff;border-color:var(--line);color:var(--accent)}
 .spinner{border-color:#e4daf1;border-top-color:var(--accent)}
 .modal{background:rgba(37,20,60,.48);backdrop-filter:blur(8px)}.modal-card{background:#fff;border-color:var(--line);box-shadow:0 25px 90px rgba(38,18,73,.25)}.close{background:#f3edfb;color:var(--royal)}
-.toast{background:#fff;color:var(--royal);border:1px solid #dfd0f5;box-shadow:0 15px 45px rgba(76,29,149,.18)}
+.toast{background:linear-gradient(135deg,#4c1d95,#6d28d9);color:#fff;border:1px solid #a78bfa;box-shadow:0 15px 45px rgba(76,29,149,.32)}
 footer{border-color:var(--line)}footer p,footer button,footer>small{color:var(--muted)}
 .empty{color:var(--muted);padding:30px 10px;text-align:center;display:grid;place-items:center;gap:8px}
 @keyframes floatCard{0%,100%{transform:translateY(0) rotate(.2deg)}50%{transform:translateY(-7px) rotate(-.2deg)}}
