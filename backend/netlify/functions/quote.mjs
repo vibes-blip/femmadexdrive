@@ -37,25 +37,64 @@ async function releaseCouponReservation(db,claimId){
  }
 }
 
-async function savedQuoteResponse(db,customerId,quoteRequestId){
- const {data:order,error}=await db.from("orders").select("*")
-  .eq("customer_id",customerId)
-  .eq("quote_request_id",quoteRequestId)
-  .in("journey_type",["local","same_state"])
-  .maybeSingle();
+function logDatabaseFailure(operation,error){
+ console.error("Delivery quote database operation failed",{
+  operation,
+  httpStatus:Number.isInteger(error?.status)?error.status:null,
+  databaseCode:typeof error?.code==="string"?error.code:null,
+  message:typeof error?.message==="string"?error.message.slice(0,240):"No database error message"
+ });
+}
+
+function isMissingQuoteWorkflowSchema(error){
+ return ["42703","PGRST204"].includes(error?.code)||error?.code==="PGRST202"||error?.code==="42883";
+}
+
+function quoteWorkflowNotReadyMessage(){
+ return "Safe quote submission is not available in the configured database. Verify migration 033_quote_workflow_idempotency.sql is applied and reload the Supabase API schema cache, then retry this same booking.";
+}
+
+function quoteLookupFailure(error){
+ if(isMissingQuoteWorkflowSchema(error))return new HttpError(quoteWorkflowNotReadyMessage(),503);
+ if(error?.code==="42501"||error?.status===401||error?.status===403){
+  return new HttpError("Database permissions prevented checking whether this booking was already saved. Contact FemmaDexDrive support before starting a new booking.",503);
+ }
+ return new HttpError("Could not check whether an earlier attempt saved this quote. Retry the same booking so it uses the same safe request ID; contact support if the problem continues.",503);
+}
+
+export async function savedQuoteResponse(db,customerId,quoteRequestId){
+ let lookup;
+ try{
+  lookup=await db.from("orders").select("*")
+   .eq("customer_id",customerId)
+   .eq("quote_request_id",quoteRequestId)
+   .in("journey_type",["local","same_state"])
+   .maybeSingle();
+ }catch(error){
+  logDatabaseFailure("quote_idempotency_lookup",error);
+  throw quoteLookupFailure(error);
+ }
+ const {data:order,error}=lookup;
  if(error){
-  console.error("Could not check for a previously saved quote",{code:error.code,message:error.message});
-  throw new HttpError("Could not verify whether this quote was already saved. Please retry safely.",503);
+  logDatabaseFailure("quote_idempotency_lookup",error);
+  throw quoteLookupFailure(error);
  }
  if(!order)return null;
- const {data:review,error:reviewError}=await db.from("delivery_quote_reviews")
-  .select("suggested_price")
-  .eq("order_id",order.id)
-  .eq("customer_id",customerId)
-  .single();
+ let reviewResult;
+ try{
+  reviewResult=await db.from("delivery_quote_reviews")
+   .select("suggested_price")
+   .eq("order_id",order.id)
+   .eq("customer_id",customerId)
+   .single();
+ }catch(error){
+  logDatabaseFailure("saved_quote_review_confirmation",error);
+  throw new HttpError(`Quote ${order.tracking_number} may already be saved, but its price summary could not be confirmed. Retry this same booking or contact support before creating another.`,503);
+ }
+ const {data:review,error:reviewError}=reviewResult;
  if(reviewError||!review){
-  console.error("Saved quote has no verifiable review record",{orderId:order.id,code:reviewError?.code});
-  throw new HttpError("The saved delivery quote could not be verified. Please contact support.",503);
+  logDatabaseFailure("saved_quote_review_confirmation",reviewError||new Error("Review record missing"));
+  throw new HttpError(`Quote ${order.tracking_number} may already be saved, but its price summary could not be confirmed. Retry this same booking or contact support before creating another.`,503);
  }
  const distanceMeters=Number(order.distance_meters);
  const durationSeconds=Number(order.duration_seconds);
@@ -76,10 +115,16 @@ async function savedQuoteResponse(db,customerId,quoteRequestId){
  });
 }
 
-export default async req=>{
+export function createQuoteHandler({
+ createDb=sb,
+ authenticate=userFromRequest,
+ geocode=reverseGeocode,
+ fetchRoute=(...args)=>globalThis.fetch(...args)
+}={}){
+ return async req=>{
  if(req.method==="OPTIONS")return new Response("",{status:204});
  try{
-  const user=await userFromRequest(req);
+  const user=await authenticate(req);
   const request=await body(req);
   if(!request||typeof request!=="object"||Array.isArray(request))throw new HttpError("Invalid delivery quote request.",400);
   const quoteRequestId=String(request.quoteRequestId||"");
@@ -94,7 +139,7 @@ export default async req=>{
   if(request.termsAccepted!==true||request.termsVersion!==DISPATCH_TERMS_VERSION){
    throw new HttpError("Review and accept the current dispatch terms before requesting a quote.",400);
   }
-  const db=sb();
+  const db=createDb();
   const {data:profile,error:profileError}=await db.from("profiles").select("role").eq("id",user.id).maybeSingle();
   if(profileError){
    console.error("Could not verify customer role for delivery quote",{code:profileError.code,message:profileError.message});
@@ -158,8 +203,8 @@ export default async req=>{
   let pickup,dropoff;
   try{
    [pickup,dropoff]=await Promise.all([
-    reverseGeocode(pickupLatitude,pickupLongitude),
-    reverseGeocode(dropoffLatitude,dropoffLongitude)
+    geocode(pickupLatitude,pickupLongitude),
+    geocode(dropoffLatitude,dropoffLongitude)
    ]);
   }catch(geocodingError){
    console.error("Could not verify delivery locations",geocodingError.message);
@@ -178,7 +223,7 @@ export default async req=>{
   }
   let routeResponse;
   try{
-   routeResponse=await fetch(ORS_DIRECTIONS_URL,{
+   routeResponse=await fetchRoute(ORS_DIRECTIONS_URL,{
     method:"POST",
     headers:{"Authorization":process.env.ORS_API_KEY,"Content-Type":"application/json"},
     body:JSON.stringify({
@@ -244,7 +289,9 @@ export default async req=>{
    if(typeof claimId!=="string")throw new HttpError("The coupon was not reserved. Please try again.",503);
    couponClaimId=claimId;
   }
-  const {data:quoteResult,error}=await db.rpc("create_delivery_quote_with_request_id",{
+  let quoteResult,rpcError;
+  try{
+   const rpcResult=await db.rpc("create_delivery_quote_with_request_id",{
    p_customer_id:user.id,
    p_quote_request_id:quoteRequestId,
    p_requested_pickup_date:requestedPickupDate,
@@ -272,30 +319,56 @@ export default async req=>{
     p_requires_manual_review:requiresManualReview,
     p_delivery_speed:deliverySpeed
    }
-  });
-  const order=quoteResult?.order;
-  if(error){
-   await releaseCouponReservation(db,couponClaimId);
-   console.error("Delivery quote persistence failed",{code:error.code,message:error.message});
-   if(error.code==="PGRST202"||error.code==="42883"){
-    throw new HttpError("Delivery quote service is not ready. Please contact FemmaDexDrive support before retrying.",503);
-   }
-   throw new HttpError("Could not save the delivery quote. Please try again later.",500);
+   });
+   quoteResult=rpcResult?.data;
+   rpcError=rpcResult?.error;
+  }catch(error){
+   rpcError=error;
   }
+  if(rpcError){
+   await releaseCouponReservation(db,couponClaimId);
+   logDatabaseFailure("quote_create_rpc",rpcError);
+   try{
+    const recovered=await savedQuoteResponse(db,user.id,quoteRequestId);
+    if(recovered)return recovered;
+   }catch(reconciliationError){
+    logDatabaseFailure("quote_save_reconciliation",reconciliationError);
+   }
+   if(isMissingQuoteWorkflowSchema(rpcError))throw new HttpError(quoteWorkflowNotReadyMessage(),503);
+   if(rpcError.code==="42501"||rpcError.status===401||rpcError.status===403){
+    throw new HttpError("Database permissions prevented saving this quote. Contact FemmaDexDrive support before starting another booking.",503);
+   }
+   throw new HttpError("Could not confirm the quote save. Retry this same booking so it uses the same safe request ID; contact support if the problem continues.",503);
+  }
+  const order=quoteResult?.order;
   if(!order?.id){
    await releaseCouponReservation(db,couponClaimId);
-   console.error("Delivery quote RPC returned no persisted order ID");
-   throw new HttpError("Could not confirm that the delivery quote was saved. Please contact support before retrying.",502);
+   try{
+    const recovered=await savedQuoteResponse(db,user.id,quoteRequestId);
+    if(recovered)return recovered;
+   }catch(reconciliationError){
+    logDatabaseFailure("quote_save_confirmation",reconciliationError);
+   }
+   console.error("Quote creation RPC returned no saved order",{operation:"quote_create_rpc",databaseCode:null});
+   throw new HttpError("The quote service did not confirm a saved delivery. Retry this same booking or contact support before starting another.",502);
   }
-  const {data:review,error:reviewError}=await db.from("delivery_quote_reviews")
-   .select("suggested_price")
-   .eq("order_id",order.id)
-   .eq("customer_id",user.id)
-   .single();
+  let reviewResult;
+  try{
+   reviewResult=await db.from("delivery_quote_reviews")
+    .select("suggested_price")
+    .eq("order_id",order.id)
+    .eq("customer_id",user.id)
+    .single();
+  }catch(reviewReadError){
+   await releaseCouponReservation(db,couponClaimId);
+   logDatabaseFailure("saved_quote_review_confirmation",reviewReadError);
+   throw new HttpError(`Quote ${order.tracking_number} was saved, but its price summary could not be confirmed. Retry this same booking or contact support before starting another.`,503);
+  }
+  const {data:review,error:reviewError}=reviewResult;
   if(reviewError||!review){
    await releaseCouponReservation(db,couponClaimId);
-   console.error("Persisted quote review could not be verified",{orderId:order.id,code:reviewError?.code});
-   throw new HttpError(`Quote ${order.tracking_number} was saved, but its price summary could not be verified. Contact support before retrying.`,503);
+   logDatabaseFailure("saved_quote_review_confirmation",reviewError||new Error("Review record missing"));
+   throw new HttpError(`Quote ${order.tracking_number} was saved, but its price summary could not be confirmed. Retry this same booking or contact support before starting another.`,503);
   }
   const idempotentReplay=quoteResult.idempotentReplay===true;
   if(idempotentReplay&&couponClaimId){
@@ -345,4 +418,7 @@ export default async req=>{
   if(!(error instanceof HttpError))console.error("Delivery quote could not be created",error.message);
   return err(error);
  }
+ };
 };
+
+export default createQuoteHandler();
