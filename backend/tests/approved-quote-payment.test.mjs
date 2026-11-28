@@ -44,8 +44,14 @@ test("admin dashboard distinguishes the reviewed quote price from the order's fi
  assert.doesNotMatch(adminUi,/Save final price/);
 });
 
-test("customer delivery history is always visible as compact expandable records",()=>{
+test("customer delivery history is collapsed by default and retains its expandable records",()=>{
  assert.match(adminUi,/<div className=\{`grid \$\{dispatchType!==\"within-state\"\?/);
+ assert.match(adminUi,/deliveriesExpanded,setDeliveriesExpanded\]=useState\(false\)/);
+ assert.match(adminUi,/className="customer-deliveries-toggle" aria-expanded=\{deliveriesExpanded\}/);
+ assert.match(adminUi,/View My Deliveries/);
+ assert.match(adminUi,/customer-deliveries-count/);
+ assert.match(adminUi,/aria-hidden=\{!deliveriesExpanded\} inert=\{!deliveriesExpanded\?"":undefined\}/);
+ assert.match(adminUi,/Clear Filters/);
  assert.match(adminUi,/aria-expanded=\{isOpen\}/);
  assert.match(adminUi,/setSelected\(isOpen\?null:order\)/);
  assert.match(adminUi,/View details/);

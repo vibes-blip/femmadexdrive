@@ -18,7 +18,8 @@ import {bookingDetailsFromConversation} from "./bookingAssistant.js";
 import {Address,DeliveryLocationMap,NavigationLink} from "./MapboxLocation.jsx";
 import {API_BASE} from "./api.js";
 import {createQuoteRequestId} from "./quote-request-id.js";
-import {ArrowRight,Bell,Bike,Box,Check,CheckCircle2,Clock3,Globe2,Headphones,Info as InfoIcon,LogIn,LogOut,MapPin,Menu,MessageCircle,Mic,Navigation,Package,Phone,RefreshCw,Search,Send,ShieldCheck,Truck,UserPlus,X,WalletCards,LockKeyhole,AlertTriangle,Radio,Star} from "lucide-react";
+import {deliveryDatePreset,deliveryStatusOptions as getDeliveryStatusOptions,filterDeliveries} from "./delivery-filters.js";
+import {ArrowRight,Bell,Bike,Box,Check,CheckCircle2,ChevronDown,Clock3,Globe2,Headphones,Info as InfoIcon,LogIn,LogOut,MapPin,Menu,MessageCircle,Mic,Navigation,Package,Phone,RefreshCw,Search,Send,ShieldCheck,Truck,UserPlus,X,WalletCards,LockKeyhole,AlertTriangle,Radio,Star} from "lucide-react";
 
 
 const url=import.meta.env.VITE_SUPABASE_URL, key=import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -283,7 +284,7 @@ function NotificationDrawer({notifications=[],onClose}){
 }
 
 function CustomerDashboard({session,profile,open,toast,allowGuestBooking=false,booking=false}){
- const [orders,setOrders]=useState([]),[paymentHistory,setPaymentHistory]=useState({}),[returnRecords,setReturnRecords]=useState([]),[selected,setSelected]=useState(null),[busy,setBusy]=useState(false),[deliveryMapOpen,setDeliveryMapOpen]=useState(false),[termsAccepted,setTermsAccepted]=useState(false),[form,setForm]=useState({pickup:"",dropoff:"",pickupInstructions:"",dropoffInstructions:"",pickupVerification:null,dropoffVerification:null,pickupConfirmed:false,dropoffConfirmed:false,recipientName:"",recipientPhone:"",customerEmail:"",description:"",packageCategory:"small",deliverySpeed:"standard",couponCode:"",pickupSchedule:"same-day",scheduledPickupDate:""}),[coords,setCoords]=useState({pickup:null,dropoff:null}),[quote,setQuote]=useState(null),[message,setMessage]=useState(""),[chat,setChat]=useState([]),[contact,setContact]=useState(null),[liveRider,setLiveRider]=useState(null),[draftSaved,setDraftSaved]=useState(false),[networkOnline,setNetworkOnline]=useState(navigator.onLine),[walletBalance,setWalletBalance]=useState(0),[reviews,setReviews]=useState({}),[reviewRating,setReviewRating]=useState(0),[reviewText,setReviewText]=useState(""),[dispatchType,setDispatchType]=useState(session&&booking&&profile?.role==="customer"?"within-state":""),[deliverySearch,setDeliverySearch]=useState(""),[deliveryFilter,setDeliveryFilter]=useState("all");
+ const [orders,setOrders]=useState([]),[paymentHistory,setPaymentHistory]=useState({}),[returnRecords,setReturnRecords]=useState([]),[selected,setSelected]=useState(null),[busy,setBusy]=useState(false),[deliveryMapOpen,setDeliveryMapOpen]=useState(false),[deliveriesExpanded,setDeliveriesExpanded]=useState(false),[termsAccepted,setTermsAccepted]=useState(false),[form,setForm]=useState({pickup:"",dropoff:"",pickupInstructions:"",dropoffInstructions:"",pickupVerification:null,dropoffVerification:null,pickupConfirmed:false,dropoffConfirmed:false,recipientName:"",recipientPhone:"",customerEmail:"",description:"",packageCategory:"small",deliverySpeed:"standard",couponCode:"",pickupSchedule:"same-day",scheduledPickupDate:""}),[coords,setCoords]=useState({pickup:null,dropoff:null}),[quote,setQuote]=useState(null),[message,setMessage]=useState(""),[chat,setChat]=useState([]),[contact,setContact]=useState(null),[liveRider,setLiveRider]=useState(null),[draftSaved,setDraftSaved]=useState(false),[networkOnline,setNetworkOnline]=useState(navigator.onLine),[walletBalance,setWalletBalance]=useState(0),[reviews,setReviews]=useState({}),[reviewRating,setReviewRating]=useState(0),[reviewText,setReviewText]=useState(""),[dispatchType,setDispatchType]=useState(session&&booking&&profile?.role==="customer"?"within-state":""),[deliverySearch,setDeliverySearch]=useState(""),[deliveryFilter,setDeliveryFilter]=useState("all"),[deliveryDateFrom,setDeliveryDateFrom]=useState(""),[deliveryDateTo,setDeliveryDateTo]=useState(""),[deliveryDateQuickFilter,setDeliveryDateQuickFilter]=useState("all");
  const [visitedDispatchTypes,setVisitedDispatchTypes]=useState(()=>new Set(session&&booking&&profile?.role==="customer"?["within-state"]:[]));
  const bookingFirst=booking&&session&&profile?.role==="customer";
  const chooseDispatchType=type=>{
@@ -570,6 +571,27 @@ function CustomerDashboard({session,profile,open,toast,allowGuestBooking=false,b
  const requestRedelivery=async record=>{setBusy(true);try{const {data,error}=await supabase.rpc("request_return_redelivery",{p_return_id:record.id});if(error)throw error;if(typeof data!=="string"||!data)throw new Error("A redelivery order was not returned. Please contact support before retrying.");await load();toast(`Redelivery quote created for ${money(record.redelivery_fee)}. Continue to secure payment.`);await pay({id:data})}catch(error){toast(`Could not request redelivery: ${error.message}`);setBusy(false)}};
  const useCancelledOrderAsDraft=order=>{setForm({pickup:order.pickup_address||"",dropoff:order.dropoff_address||"",pickupInstructions:"",dropoffInstructions:"",pickupVerification:null,dropoffVerification:null,pickupConfirmed:false,dropoffConfirmed:false,recipientName:order.recipient_name||"",recipientPhone:order.recipient_phone||"",customerEmail:profile?.email||session?.user?.email||"",description:order.goods_description||"",packageCategory:packageCategoryForOrder(order),deliverySpeed:order.delivery_speed||"standard",pickupSchedule:"same-day",scheduledPickupDate:""});setCoords({pickup:order.pickup_latitude!==null&&order.pickup_longitude!==null?{lat:Number(order.pickup_latitude),lng:Number(order.pickup_longitude)}:null,dropoff:order.dropoff_latitude!==null&&order.dropoff_longitude!==null?{lat:Number(order.dropoff_latitude),lng:Number(order.dropoff_longitude)}:null});setQuote(null);scrollToSection("customer-booking-form");toast("Delivery details copied into the booking form. Review each address and get a new quote before paying.")};
  const selectedReturn=returnRecords.find(record=>record.order_id===selected?.id);
+ const deliveryFilters=useMemo(()=>getDeliveryStatusOptions(orders),[orders]);
+ const filteredDeliveries=useMemo(()=>filterDeliveries(orders,{
+  search:deliverySearch,
+  status:deliveryFilter,
+  startDate:deliveryDateFrom,
+  endDate:deliveryDateTo
+ }),[orders,deliverySearch,deliveryFilter,deliveryDateFrom,deliveryDateTo]);
+ const hasDeliveryFilters=Boolean(deliverySearch||deliveryFilter!=="all"||deliveryDateFrom||deliveryDateTo);
+ const clearDeliveryFilters=()=>{
+  setDeliverySearch("");
+  setDeliveryFilter("all");
+  setDeliveryDateFrom("");
+  setDeliveryDateTo("");
+  setDeliveryDateQuickFilter("all");
+ };
+ const applyDeliveryDatePreset=preset=>{
+  const range=deliveryDatePreset(preset);
+  setDeliveryDateFrom(range.startDate);
+  setDeliveryDateTo(range.endDate);
+  setDeliveryDateQuickFilter(preset);
+ };
  const confirm=async order=>{const {error}=await supabase.rpc("confirm_delivery",{p_order_id:order.id});if(error)return toast(error.message);toast("Delivery confirmed. You can now rate your rider.");load()};
  const submitReview=async event=>{event.preventDefault();if(!selected||selected.status!=="completed"||!selected.rider_id)return;if(reviewRating<1||reviewRating>5)return toast("Choose a rating from 1 to 5 stars.");const review={order_id:selected.id,customer_id:session.user.id,rider_id:selected.rider_id,rating:reviewRating,review_text:reviewText.trim()||null};const {data,error}=await supabase.from("rider_reviews").insert(review).select("order_id,rating,review_text").single();if(error){toast(error.code==="23505"?"This delivery has already been rated.":"Could not submit your rider rating: "+error.message);return}setReviews(current=>({...current,[selected.id]:data}));toast("Thank you for rating your rider.")};
  const send=async e=>{e.preventDefault();if(!selected||!message.trim())return;const {error}=await supabase.from("chat_messages").insert({order_id:selected.id,sender_id:session.user.id,body:clean(message)});if(error)toast(error.message);else setMessage("")};
@@ -616,30 +638,33 @@ function CustomerDashboard({session,profile,open,toast,allowGuestBooking=false,b
  {quote&&<div className="quote"><span className="eyebrow">DELIVERY QUOTE</span><h3>Awaiting price verification</h3><div className="two"><span><b>{quote.distanceKm} km</b><small>OpenRouteService road distance</small></span><span><b>{quote.durationMinutes} min</b><small>Estimated driving time</small></span></div><p>Requested pickup: {formatPickupDate(quote.order.requested_pickup_date)}</p><p>Your delivery price is being verified by FemmaDexDrive. Payment will be available after operations approves the price.</p></div>}</section>}
  {bookingFirst&&session&&<section className="panel customer-wallet-card" aria-label="Delivery cashback wallet"><WalletCards size={26}/><div><span className="eyebrow">DELIVERY CREDIT · NOT WITHDRAWABLE</span><strong>{walletError?"Balance unavailable":money(walletBalance)}</strong><p>{walletError||"Earn 2% of the verified price on your seventh completed, paid delivery. Credit is automatically applied to later delivery payments; unused credit carries forward."}</p></div></section>}
  <section className="panel customer-deliveries" id="customer-deliveries">
-  <div className="panel-head"><div><span className="eyebrow">SHIPMENT MANAGEMENT</span><h2>My Deliveries</h2></div><button type="button" className="delivery-refresh" aria-label="Refresh deliveries" onClick={load}><RefreshCw size={17}/> Refresh</button></div>
-  <div className="delivery-search"><Search size={18}/><input value={deliverySearch} onChange={event=>setDeliverySearch(event.target.value)} placeholder="Search tracking ID or destination" aria-label="Search deliveries"/></div>
-  <div className="delivery-filter-tabs" role="tablist" aria-label="Filter deliveries">{["all","pending","transit","delivered","cancelled"].map(filter=><button type="button" role="tab" aria-selected={deliveryFilter===filter} className={deliveryFilter===filter?"active":""} key={filter} onClick={()=>setDeliveryFilter(filter)}>{filter==="all"?"All":filter==="pending"?"Pending":filter==="transit"?"In Transit":filter==="delivered"?"Delivered":"Cancelled"}</button>)}</div>
-  {orders.length===0?<Empty text="Your deliveries will appear here."/>:(()=>{
-   const filtered=orders.filter(order=>{
-    const query=deliverySearch.trim().toLowerCase();
-    const matchesQuery=!query||`${order.tracking_number||""} ${order.pickup_address||""} ${order.dropoff_address||""}`.toLowerCase().includes(query);
-    const status=String(order.status||"");
-    const interstateTerminalHandoff=order.journey_type==="interstate"&&status==="delivered";
-    const matchesFilter=deliveryFilter==="all"
-     ||(deliveryFilter==="pending"&&["pending_admin_review","price_review","approved","awaiting_payment","searching","paid","rejected","expired"].includes(status))
-     ||(deliveryFilter==="transit"&&(["accepted","picked_up","on_the_way","at_door","in_transit"].includes(status)||interstateTerminalHandoff))
-     ||(deliveryFilter==="delivered"&&["completed","delivered"].includes(status))
-     ||(deliveryFilter==="cancelled"&&status==="cancelled");
-    return matchesQuery&&matchesFilter;
-   });
-   return !filtered.length?<Empty text="No deliveries match this search or filter."/>:<div className="delivery-table"><div className="delivery-table-head" aria-hidden="true"><span></span><span>Tracking ID / Pickup</span><span>Destination</span><span>Status</span><span>Estimated delivery</span><span>Action</span></div>{filtered.map(order=>{
-    const status=order.journey_type==="interstate"&&order.status==="delivered"?"transit":order.status==="completed"||order.status==="delivered"?"delivered":order.status==="cancelled"?"cancelled":["accepted","picked_up","on_the_way","at_door","in_transit"].includes(order.status)?"transit":"pending";
-    const statusLabel=order.journey_type==="interstate"&&order.status==="delivered"?"At origin terminal":status==="delivered"?"Delivered":status==="cancelled"?"Cancelled":status==="transit"?"In Transit":"Pending";
-    const isOpen=selected?.id===order.id;
-    return <button type="button" className={`order ${isOpen?"selected":""}`} key={order.id} aria-expanded={isOpen} onClick={()=>{setSelected(isOpen?null:order);if(!isOpen)setTimeout(()=>scrollToSection("customer-quote-status"),0)}}><span className="delivery-route-marker"><Package size={17}/></span><div className="delivery-id"><b>{order.tracking_number}</b><small>{order.pickup_address||"Pickup pending"}</small></div><div className="delivery-destination"><b>{order.dropoff_address||"Destination pending"}</b><small>{order.journey_type==="interstate"?"Interstate station":"Doorstep delivery"}</small></div><span className={`status-badge status-${status}`}>{statusLabel}</span><small className="delivery-date">{order.estimated_delivery_at?new Date(order.estimated_delivery_at).toLocaleDateString():"Estimate pending"}</small><span className="delivery-view">{isOpen?"Close":"View details"} <ArrowRight size={15}/></span></button>
-   })}</div>
-  })()}
-  {selected&&<div className="selected-detail" id="customer-quote-status">
+  <div className="panel-head customer-deliveries-head">
+   <button type="button" className="customer-deliveries-toggle" aria-expanded={deliveriesExpanded} aria-controls="customer-deliveries-content" onClick={()=>setDeliveriesExpanded(value=>!value)}>
+    <span className="customer-deliveries-toggle-copy"><span className="eyebrow">SHIPMENT MANAGEMENT</span><span className="customer-deliveries-title">{deliveriesExpanded?"My Deliveries":"View My Deliveries"}<span className="customer-deliveries-count" aria-label={`${orders.length} deliveries`}>{orders.length}</span></span></span>
+    <ChevronDown className={`customer-deliveries-chevron ${deliveriesExpanded?"expanded":""}`} size={20} aria-hidden="true"/>
+   </button>
+   <button type="button" className="delivery-refresh" aria-label="Refresh deliveries" onClick={load}><RefreshCw size={17}/> Refresh</button>
+  </div>
+  <div id="customer-deliveries-content" className={`customer-deliveries-content ${deliveriesExpanded?"is-expanded":""}`} aria-hidden={!deliveriesExpanded} inert={!deliveriesExpanded?"":undefined}>
+   <div className="customer-deliveries-content-inner">
+    <div className="delivery-search"><Search size={18}/><input type="search" value={deliverySearch} onChange={event=>setDeliverySearch(event.target.value)} placeholder="Search tracking number, delivery ID, addresses or recipient" aria-label="Search deliveries"/></div>
+    <div className="delivery-date-toolbar">
+     <div className="delivery-date-presets" role="group" aria-label="Quick booking date filters">{[{id:"today",label:"Today"},{id:"last7",label:"Last 7 Days"},{id:"last30",label:"Last 30 Days"},{id:"all",label:"All Time"}].map(preset=><button type="button" key={preset.id} className={deliveryDateQuickFilter===preset.id?"active":""} aria-pressed={deliveryDateQuickFilter===preset.id} onClick={()=>applyDeliveryDatePreset(preset.id)}>{preset.label}</button>)}</div>
+     <div className="delivery-date-inputs">
+      <label htmlFor="delivery-created-from">Start date<input id="delivery-created-from" type="date" value={deliveryDateFrom} max={deliveryDateTo||undefined} onChange={event=>{setDeliveryDateFrom(event.target.value);setDeliveryDateQuickFilter("custom")}}/></label>
+      <label htmlFor="delivery-created-to">End date<input id="delivery-created-to" type="date" value={deliveryDateTo} min={deliveryDateFrom||undefined} onChange={event=>{setDeliveryDateTo(event.target.value);setDeliveryDateQuickFilter("custom")}}/></label>
+     </div>
+    </div>
+    <div className="delivery-filter-heading"><span>Filter by status</span><button type="button" className="secondary delivery-clear-filters" disabled={!hasDeliveryFilters} onClick={clearDeliveryFilters}>Clear Filters</button></div>
+    <div className="delivery-filter-tabs" role="group" aria-label="Filter deliveries by status">{deliveryFilters.map(filter=><button type="button" aria-pressed={deliveryFilter===filter.id} className={deliveryFilter===filter.id?"active":""} key={filter.id} onClick={()=>setDeliveryFilter(filter.id)}>{filter.label}<span className="delivery-filter-count">{filter.count}</span></button>)}</div>
+    {orders.length===0?<Empty text="Your deliveries will appear here."/>:!filteredDeliveries.length?<div className="delivery-filter-empty"><Empty text="No deliveries match your search, status, or booking-date filters."/><button type="button" className="secondary" onClick={clearDeliveryFilters}>Clear filters</button></div>:<div className="delivery-table"><div className="delivery-table-head" aria-hidden="true"><span></span><span>Tracking ID / Pickup</span><span>Destination</span><span>Status</span><span>Estimated delivery</span><span>Action</span></div>{filteredDeliveries.map(order=>{
+     const status=order.journey_type==="interstate"&&order.status==="delivered"?"transit":order.status==="completed"||order.status==="delivered"?"delivered":order.status==="cancelled"?"cancelled":["accepted","picked_up","on_the_way","at_door","in_transit"].includes(order.status)?"transit":"pending";
+     const statusLabel=order.journey_type==="interstate"&&order.status==="delivered"?"At origin terminal":status==="delivered"?"Delivered":status==="cancelled"?"Cancelled":status==="transit"?"In Transit":"Pending";
+     const isOpen=selected?.id===order.id;
+     return <button type="button" className={`order ${isOpen?"selected":""}`} key={order.id} aria-expanded={isOpen} onClick={()=>{setSelected(isOpen?null:order);if(!isOpen)setTimeout(()=>scrollToSection("customer-quote-status"),0)}}><span className="delivery-route-marker"><Package size={17}/></span><div className="delivery-id"><b>{order.tracking_number}</b><small>{order.pickup_address||"Pickup pending"}</small></div><div className="delivery-destination"><b>{order.dropoff_address||"Destination pending"}</b><small>{order.journey_type==="interstate"?"Interstate station":"Doorstep delivery"}</small></div><span className={`status-badge status-${status}`}>{statusLabel}</span><small className="delivery-date">{order.estimated_delivery_at?new Date(order.estimated_delivery_at).toLocaleDateString():"Estimate pending"}</small><span className="delivery-view">{isOpen?"Close":"View details"} <ArrowRight size={15}/></span></button>
+    })}</div>}
+   
+  {selected&&filteredDeliveries.some(order=>order.id===selected.id)&&<div className="selected-detail" id="customer-quote-status">
    <h3>{selected.tracking_number}</h3>
    <DeliveryCouponSummary supabase={supabase} orderId={selected.id}/>
    <p><strong>Package category:</strong> {packageCategoryLabels[packageCategoryForOrder(selected)]} · {selected.goods_description}</p>
@@ -668,6 +693,8 @@ function CustomerDashboard({session,profile,open,toast,allowGuestBooking=false,b
    {selectedReturn&&<div className="notice return-status"><b>Returned goods · {selectedReturn.status.replaceAll("_"," ")}</b><p>{selectedReturn.customer_notified_at?`Customer notified ${fmt(selectedReturn.customer_notified_at)}. Collection deadline: ${fmt(selectedReturn.collection_deadline_at)}.`:"Operations must record when you were notified before the collection period begins."}</p><p>Original dispatch price: {money(selectedReturn.original_price)} · Total redelivery charge: {money(selectedReturn.redelivery_fee)} (45% of the original price, not added to it).</p>{selectedReturn.status==="awaiting_collection"&&selectedReturn.customer_notified_at&&new Date(selectedReturn.collection_deadline_at).getTime()>Date.now()&&<button className="primary wide" disabled={busy} onClick={()=>requestRedelivery(selectedReturn)}>{busy?"Preparing secure checkout…":`Request redelivery for ${money(selectedReturn.redelivery_fee)}`}</button>}{selectedReturn.status==="redelivery_requested"&&selectedReturn.redelivery_order_id&&<p>Redelivery was requested. Select its separate delivery record to retry payment if checkout was interrupted.</p>}{selectedReturn.status==="unclaimed"&&<p>The collection deadline has passed. Contact FemmaDexDrive Operations to discuss lawful next steps.</p>}</div>}
    <a className="track-link" href={`/track?tracking=${encodeURIComponent(selected.tracking_number)}`}>Open public tracking</a>
   </div>}
+   </div>
+  </div>
  </section></div>
  {deliveryMapOpen&&selected&&<DeliveryLocationMap order={selected} stationRoute={selected.journey_type==="interstate"&&selected.origin_station_snapshot&&selected.destination_station_snapshot?{origin:selected.origin_station_snapshot,destination:selected.destination_station_snapshot}:null} onClose={()=>setDeliveryMapOpen(false)}/>}
  {selected&&selected.rider_id&&contactStatuses.has(selected.status)&&<section className="panel chat" id="customer-chat"><div className="panel-head"><div><span className="eyebrow">PRIVATE DELIVERY CHAT</span><h2>Customer ↔ Rider</h2>{contact?.rider_name&&<small className="chat-contact">{contact.rider_name} · {contact.rider_phone||"Phone unavailable"}</small>}</div><MessageCircle/></div><div className="chatbox">{chat.map(m=><div className={m.sender_id===session.user.id?"mine":"theirs"} key={m.id}>{m.body}<small>{fmt(m.created_at)}</small></div>)}</div><form className="chat-form" onSubmit={send}><input aria-label="Message rider" value={message} onChange={e=>setMessage(e.target.value)} placeholder="Message rider"/><button className="primary" aria-label="Send message"><Send size={17}/></button></form></section>}</main>

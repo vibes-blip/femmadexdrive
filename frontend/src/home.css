@@ -242,9 +242,34 @@ header nav{order:2;margin-left:auto}
 .customer-particle-page .hero-card{background:linear-gradient(145deg,#4010a5,#24104f)!important;border:0!important;color:#fff!important}
 .customer-particle-page .hero-card span{color:#ddd4ee!important}
 .customer-wallet-card{display:flex!important}
+.customer-deliveries-head{align-items:center!important}
+.customer-deliveries-toggle{display:flex;align-items:center;gap:12px;flex:1;min-width:0;padding:0;border:0;background:transparent;color:inherit;text-align:left}
+.customer-deliveries-toggle-copy{display:grid;gap:5px}
+.customer-deliveries-title{display:flex;align-items:center;gap:10px;color:var(--ink);font:600 22px 'Space Grotesk'}
+.customer-deliveries-count{min-width:25px;height:25px;display:inline-grid;place-items:center;padding:0 7px;border-radius:999px;background:#f1ebff;color:var(--brand-purple);font:700 12px 'DM Sans'}
+.customer-deliveries-chevron{flex:0 0 auto;margin-left:auto;color:var(--brand-purple);transition:transform .2s ease}
+.customer-deliveries-chevron.expanded{transform:rotate(180deg)}
+.customer-deliveries-content{display:grid;grid-template-rows:0fr;transition:grid-template-rows .24s ease}
+.customer-deliveries-content.is-expanded{grid-template-rows:1fr}
+.customer-deliveries-content:not(.is-expanded){pointer-events:none}
+.customer-deliveries-content-inner{min-height:0;overflow:hidden}
+.customer-deliveries-content.is-expanded .customer-deliveries-content-inner{padding-top:12px}
+.delivery-date-toolbar{display:grid;grid-template-columns:1fr auto;align-items:end;gap:14px;margin:12px 0}
+.delivery-date-presets{display:flex;flex-wrap:wrap;gap:7px}
+.delivery-date-presets button{border:1px solid #e3daf3;border-radius:999px;padding:8px 12px;background:#fff;color:#695d7b;font-size:12px;font-weight:800}
+.delivery-date-presets button.active{border-color:var(--brand-purple);background:var(--brand-purple);color:#fff}
+.delivery-date-inputs{display:grid;grid-template-columns:repeat(2,minmax(130px,1fr));gap:9px}
+.delivery-date-inputs label{display:grid;gap:5px;color:#756c82;font-size:11px;font-weight:800}
+.delivery-date-inputs input{width:100%;min-height:40px;border:1px solid #ddd3ef;border-radius:10px;padding:7px 9px;background:#fff;color:var(--ink)}
+.delivery-filter-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:10px 0 8px;color:#756c82;font-size:12px;font-weight:800}
+.delivery-filter-tabs .delivery-filter-count{margin-left:6px;color:#817894;font-size:11px}
+.delivery-filter-tabs button.active .delivery-filter-count{color:#fff}
+.delivery-clear-filters{padding:7px 10px!important;font-size:12px}
+.delivery-filter-empty{display:grid;justify-items:center;gap:10px}
+.delivery-filter-empty .empty{width:100%}
 .panel{box-shadow:0 14px 35px rgba(64,16,165,.08)!important}
 .delivery-search{height:46px;margin:14px 0 10px;display:flex;align-items:center;gap:9px;border:1px solid #ddd3ef;border-radius:12px;padding:0 12px;background:#fff;color:#817894}
-.delivery-search input{flex:1;height:42px;border:0!important;outline:0!important;padding:0!important;background:transparent!important}
+.delivery-search input{flex:1;min-width:0;height:42px;border:0!important;outline:0!important;padding:0!important;background:transparent!important}
 .delivery-filter-tabs{display:flex;gap:8px;margin:0 0 14px;overflow-x:auto;padding-bottom:3px}
 .delivery-filter-tabs button{white-space:nowrap;border:1px solid #e3daf3;border-radius:999px;padding:9px 14px;background:#fff;color:#695d7b;font-size:13px;font-weight:800}
 .delivery-filter-tabs button.active{border-color:var(--brand-purple);background:var(--brand-purple);color:#fff}
@@ -365,6 +390,17 @@ footer>small{grid-column:1/-1!important;text-align:left;border-top:1px solid #ee
  .dispatch-type-picker>p{font-size:13px}
  .dispatch-type-card{min-height:360px}
  .delivery-filter-tabs{flex-wrap:nowrap}
+ .customer-deliveries-head{align-items:center!important;gap:8px}
+ .customer-deliveries-toggle{gap:7px}
+ .customer-deliveries-title{font-size:19px}
+ .customer-deliveries-count{min-width:23px;height:23px}
+ .customer-deliveries-chevron{width:18px;height:18px}
+ .delivery-date-toolbar{grid-template-columns:1fr;gap:10px}
+ .delivery-date-presets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .delivery-date-presets button{padding:8px 6px}
+ .delivery-date-inputs{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .delivery-filter-heading{align-items:center}
+ .delivery-clear-filters{white-space:nowrap}
  .delivery-refresh span{display:none}
  .delivery-refresh{width:42px;height:42px;padding:0!important;justify-content:center}
  .delivery-table{gap:10px}
@@ -380,6 +416,10 @@ footer>small{grid-column:1/-1!important;text-align:left;border-top:1px solid #ee
  footer{padding:30px 16px!important}
  .footer-brand{margin-bottom:22px}
  .footer-links{grid-template-columns:1fr 1fr}
+}
+
+@media(prefers-reduced-motion:reduce){
+ .customer-deliveries-content,.customer-deliveries-chevron{transition:none}
 }
 
 @media(max-width:360px){
