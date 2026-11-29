@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import {sb,userFromRequest,body,json,err,HttpError} from "./_lib.mjs";
+import {reviewedQuotePaymentEligibility} from "./_quote-payment-eligibility.mjs";
 
 const paystack=async(path,opts={})=>{
   if(!process.env.PAYSTACK_SECRET_KEY) throw new Error("PAYSTACK_SECRET_KEY is not configured.");
@@ -61,7 +62,15 @@ export default async req=>{
     if(quoteError) throw quoteError;
     const isReviewedQuote=Boolean(quote);
     let orderStatus=o.status;
+    let approvedPrice;
     if(isReviewedQuote){
+      const eligibility=reviewedQuotePaymentEligibility(o,quote);
+      if(!eligibility.eligible){
+        console.warn("Delivery checkout blocked by the saved quote eligibility state",{
+          orderId:o.id,reason:eligibility.reason,orderStatus:o.status,quoteStatus:quote.status,paymentStatus:o.payment_status
+        });
+        throw new HttpError(eligibility.message,409);
+      }
       if(quote.status==="approved"&&["approved","awaiting_payment"].includes(orderStatus)&&o.payment_status==="unpaid"){
         const {data:prepared,error:prepareError}=await db.rpc("prepare_approved_delivery_quote_payment",{
           p_order_id:o.id,
@@ -77,24 +86,15 @@ export default async req=>{
         }
         orderStatus="approved";
       }
-      if(quote.status!=="approved"){
-        console.warn("Delivery checkout blocked because the quote has not been approved",{orderId:o.id,quoteStatus:quote.status,orderStatus:o.status,paymentStatus:o.payment_status});
-        throw new HttpError(`This delivery quote is ${String(quote.status||"unreviewed").replaceAll("_"," ")}. Operations must approve it before payment.`,409);
-      }
       if(orderStatus!=="approved"||o.payment_status!=="unpaid") {
         console.warn("Delivery checkout blocked by an incompatible order state",{orderId:o.id,quoteStatus:quote.status,orderStatus:o.status,paymentStatus:o.payment_status});
         throw new HttpError("This approved quote is not ready for payment. Refresh the delivery or ask operations to review its status.",409);
       }
-      if(!quote.approved_price||Number(quote.approved_price)<=0||Number(quote.approved_price)!==Number(o.final_price)) {
-        throw new Error("The approved delivery price is invalid. Contact operations.");
-      }
-      if(!quote.expires_at||new Date(quote.expires_at).getTime()<=Date.now()) {
-        throw new Error("This approved delivery quote has expired. Please request a new quote.");
-      }
+      approvedPrice=eligibility.approvedPrice;
     }else if(orderStatus!=="awaiting_payment"||o.payment_status!=="unpaid"){
       throw new Error("Operations has not released this delivery for payment yet");
     }
-    const approvedPrice=isReviewedQuote?Number(quote.approved_price):Number(o.final_price);
+    if(!isReviewedQuote)approvedPrice=Number(o.final_price);
     if(!Number.isFinite(approvedPrice)||approvedPrice<=0) throw new Error("Invalid delivery price");
 
     const {data:pending,error:pendingError}=await db.from("payments").select("id,reference,amount,wallet_credit").eq("order_id",o.id).eq("status","pending").maybeSingle();
