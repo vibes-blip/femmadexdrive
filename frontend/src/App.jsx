@@ -21,6 +21,8 @@ import {createQuoteRequestId} from "./quote-request-id.js";
 import {deliveryDatePreset,deliveryStatusOptions as getDeliveryStatusOptions,filterDeliveries} from "./delivery-filters.js";
 import {approveQuoteAndVerify} from "./admin-quote-approval.js";
 import {toastType} from "./toast-type.js";
+import {buildAdminListUrl,filterAdminDeliveries,getAdminDeliveryId,parseAdminListFilters} from "./admin-navigation.js";
+import {canApproveDeliveryQuote,canVerifyDeliveryPayment} from "./admin-workflow.js";
 import {ArrowRight,Bell,Bike,Box,Check,CheckCircle2,ChevronDown,Clock3,Globe2,Headphones,Info as InfoIcon,LogIn,LogOut,MapPin,Menu,MessageCircle,Mic,Navigation,Package,Phone,RefreshCw,Search,Send,ShieldCheck,Truck,UserPlus,X,WalletCards,LockKeyhole,AlertTriangle,Radio,Star} from "lucide-react";
 
 
@@ -94,7 +96,7 @@ const deliverySpeedLabels={standard:"Standard Delivery",fast:"Fast Delivery — 
 const packageCategoryForOrder=order=>order?.package_category||(["large","very_large"].includes(order?.package_size)?"bulky":order?.package_size==="small"?"small":"medium");
 const orderStatusLabel=order=>order?.journey_type==="interstate"&&order.status==="delivered"?"At origin terminal · in transit":statusLabels[order?.status]||order?.status||"";
 
-function path(){let p=location.pathname.replace(/\/+$/,"")||"/"; if(p==="/rider")return"rider";if(p==="/track")return"track";if(p==="/admin")return"admin";if(p==="/book")return"book";if(p==="/terms")return"terms";if(p==="/care")return"care";if(p==="/login")return"login";if(p==="/payment-result")return"payment-result";return"customer"}
+function path(){let p=location.pathname.replace(/\/+$/,"")||"/"; if(p==="/rider")return"rider";if(p==="/track")return"track";if(p==="/admin"||getAdminDeliveryId(p))return"admin";if(p==="/book")return"book";if(p==="/terms")return"terms";if(p==="/care")return"care";if(p==="/login")return"login";if(p==="/payment-result")return"payment-result";return"customer"}
 function go(p){history.pushState({}, "", p);dispatchEvent(new PopStateEvent("popstate"));scrollTo({top:0,behavior:"smooth"})}
 function scrollToSection(id){document.getElementById(id)?.scrollIntoView({behavior:"smooth",block:"center"})}
 
@@ -239,20 +241,19 @@ export default function App(){
  {page==="care"&&<CarePortal key={`${session?.user?.id||"guest"}:${profile?.role||"unresolved"}`} session={session} profile={profile} supabase={supabase} open={(role,mode)=>setModal({role,mode})} toast={setToast}/>}
  {page==="track"&&<Tracker session={session} profile={profile} onBack={()=>go("/")}/>}{page==="payment-result"&&<PaymentResult/>}
  {page==="admin"&&(!adminHostOk?<Blocked title="Private admin host required"/>:<Admin key={`${session?.user?.id||"signed-out"}:${profile?.role||"unresolved"}`} session={session} profile={profile} open={(r,m)=>setModal({role:r,mode:m})} toast={setToast}/>)}
- {page==="admin"&&adminHostOk&&session&&["admin","supervisor"].includes(profile?.role)&&<AdminCallLogs key={session.user.id} session={session} toast={setToast}/>}
- {page==="admin"&&adminHostOk&&session&&["admin","supervisor"].includes(profile?.role)&&<CustomerCareAdmin supabase={supabase} toast={setToast}/>}
- {page==="admin"&&adminHostOk&&session&&["admin","supervisor"].includes(profile?.role)&&<CouponAdmin supabase={supabase} session={session} profile={profile} toast={setToast}/>}
- {page==="admin"&&adminHostOk&&session&&["admin","supervisor"].includes(profile?.role)&&<InterstateOperations supabase={supabase} session={session} toast={setToast}/>}
- <Footer/><CustomerCareChat session={profile?.role==="customer"?session:null} supabase={supabase} toast={setToast} open={(role,mode)=>setModal({role,mode})}/>{modal&&<Auth role={modal.role} mode={modal.mode} close={()=>setModal(null)} toast={setToast}/>}<VoiceControl/>
- {toast&&<Toast message={toast} onClose={()=>setToast("")}/>}</>
+ <Footer/>
+ {page!=="admin"&&<CustomerCareChat session={profile?.role==="customer"?session:null} supabase={supabase} toast={setToast} open={(role,mode)=>setModal({role,mode})}/>}
+ {modal&&<Auth role={modal.role} mode={modal.mode} close={()=>setModal(null)} toast={setToast}/>}
+ {page!=="admin"&&<VoiceControl/>}
+ {toast&&<Toast message={toast} onClose={()=>setToast("")} admin={page==="admin"}/>}</>
 }
 
-function Toast({message,onClose}){
+function Toast({message,onClose,admin=false}){
  const text=String(message||"");
  const type=toastType(text);
  const Icon=type==="error"?AlertTriangle:type==="success"?CheckCircle2:type==="warning"?Clock3:InfoIcon;
  const title={success:"Success",error:"Something needs attention",warning:"Please check",info:"FemmaDexDrive update"}[type];
- return <div className={`toast toast-${type}`} role={type==="error"?"alert":"status"} aria-live="polite">
+ return <div className={`toast toast-${type}${admin?" toast-admin":""}`} role={type==="error"?"alert":"status"} aria-live="polite">
   <span className="toast-icon"><Icon size={20}/></span>
   <span className="toast-copy"><strong>{title}</strong><span>{text}</span></span>
   <button type="button" onClick={onClose} aria-label="Close notification"><X size={17}/></button>
@@ -905,17 +906,94 @@ function PendingRider({session,toast,approvalStatus}){const [bike,setBike]=useSt
 function RiderLanding({open}){return <main className="landing rider-hero"><div><span className="eyebrow">RIDER NETWORK</span><h1>Join the delivery network.</h1><p>Apply with your rider, vehicle and identity information. Operations reviews the application before live dispatch access.</p><div className="actions"><button className="primary big" onClick={()=>open("rider","signup")}>Apply as rider <UserPlus/></button><button className="secondary big" onClick={()=>open("rider","login")}>Rider login <LogIn/></button></div></div><img src="/images/rider-hero.jpg" className="landing-img" alt="Rider"/><div className="rider-bike-particles" aria-hidden="true"><Bike size={24}/><i/><i/><i/></div></main>}
 
 function Admin({session,profile,open,toast}){
- const [orders,setOrders]=useState([]),[riders,setRiders]=useState([]),[selected,setSelected]=useState(null),[price,setPrice]=useState(""),[reviewDetails,setReviewDetails]=useState(null),[paymentRecords,setPaymentRecords]=useState([]),[paymentRecordsLoading,setPaymentRecordsLoading]=useState(false),[verifyingPayment,setVerifyingPayment]=useState(null),[approvingQuote,setApprovingQuote]=useState(false),[adminNote,setAdminNote]=useState(""),[completedCount,setCompletedCount]=useState(null),[lastUpdated,setLastUpdated]=useState(null),[liveStatus,setLiveStatus]=useState("connecting"),[hasMoreHistory,setHasMoreHistory]=useState(false),[loadingHistory,setLoadingHistory]=useState(false),[search,setSearch]=useState(""),[statusFilter,setStatusFilter]=useState("all");
- const historyInitialized=useRef(false),historyCursor=useRef(null),loadGeneration=useRef(0),approvalInProgress=useRef(false);
- const load=async()=>{if(!session||!["admin","supervisor"].includes(profile?.role))return;const generation=++loadGeneration.current;const orderFields="*,customer:profiles!orders_customer_id_fkey(full_name,email),rider:riders!orders_rider_id_fkey(display_name)";const fetchActive=async()=>{const collected=[];for(let offset=0;;offset+=500){const {data,error}=await supabase.from("orders").select(orderFields).not("status","in","(completed,cancelled)").order("created_at",{ascending:false}).order("id",{ascending:false}).range(offset,offset+499);if(error)return{data:null,error};const page=data||[];collected.push(...page);if(page.length<500)break}return{data:collected,error:null}};const [activeResult,historyResult,ridersResult,completedResult]=await Promise.all([fetchActive(),supabase.from("orders").select(orderFields).in("status",["completed","cancelled"]).order("created_at",{ascending:false}).order("id",{ascending:false}).range(0,199),supabase.from("riders").select("*").order("created_at",{ascending:false}),supabase.from("orders").select("id",{count:"exact",head:true}).eq("status","completed")]);if(generation!==loadGeneration.current)return;if(activeResult.error){toast(`Could not load active deliveries: ${activeResult.error.message}`);return}if(historyResult.error){toast(`Could not load delivery history: ${historyResult.error.message}`);return}if(ridersResult.error){toast(`Could not load rider applications: ${ridersResult.error.message}`);return}if(completedResult.error){toast(`Could not load completed-delivery count: ${completedResult.error.message}`);return}const history=historyResult.data||[];const rows=[...new Map([...(activeResult.data||[]),...history].map(item=>[item.id,item])).values()].sort((a,b)=>new Date(b.created_at)-new Date(a.created_at));const latestIds=new Set(rows.map(item=>item.id));setOrders(current=>[...new Map([...rows,...current.filter(item=>["completed","cancelled"].includes(item.status)&&!latestIds.has(item.id))].map(item=>[item.id,item])).values()]);setRiders(ridersResult.data||[]);setCompletedCount(completedResult.count);setLastUpdated(new Date());if(!historyInitialized.current){historyInitialized.current=true;const oldest=history[history.length-1];historyCursor.current=oldest?{created_at:oldest.created_at,id:oldest.id}:null;setHasMoreHistory(history.length===200)}setSelected(current=>current?rows.find(item=>item.id===current.id)||current:null)};
+ const initialFilters=parseAdminListFilters(location.search);
+ const initialDetailId=getAdminDeliveryId(location.pathname);
+ const [orders,setOrders]=useState([]),[riders,setRiders]=useState([]),[selected,setSelected]=useState(null),[price,setPrice]=useState(""),[reviewDetails,setReviewDetails]=useState(null),[paymentRecords,setPaymentRecords]=useState([]),[paymentRecordsOrderId,setPaymentRecordsOrderId]=useState(null),[paymentRecordsLoading,setPaymentRecordsLoading]=useState(false),[verifyingPayment,setVerifyingPayment]=useState(null),[approvingQuote,setApprovingQuote]=useState(false),[adminNote,setAdminNote]=useState(""),[completedCount,setCompletedCount]=useState(null),[cancelledCount,setCancelledCount]=useState(null),[lastUpdated,setLastUpdated]=useState(null),[liveStatus,setLiveStatus]=useState("connecting"),[hasMoreHistory,setHasMoreHistory]=useState(false),[loadingHistory,setLoadingHistory]=useState(false),[search,setSearch]=useState(initialFilters.search),[statusFilter,setStatusFilter]=useState(initialFilters.statusFilter),[dateFrom,setDateFrom]=useState(initialFilters.dateFrom),[dateTo,setDateTo]=useState(initialFilters.dateTo),[section,setSection]=useState(initialDetailId?"deliveries":"overview"),[detailId,setDetailId]=useState(initialDetailId),[detailLoading,setDetailLoading]=useState(false),[detailError,setDetailError]=useState(""),[recordsLoaded,setRecordsLoaded]=useState(false);
+ const historyInitialized=useRef(false),historyCursor=useRef(null),loadGeneration=useRef(0),approvalInProgress=useRef(false),detailFetchId=useRef(null);
+ const orderFields="*,customer:profiles!orders_customer_id_fkey(full_name,email),rider:riders!orders_rider_id_fkey(display_name)";
+ const load=async()=>{
+  if(!session||!["admin","supervisor"].includes(profile?.role))return;
+  const generation=++loadGeneration.current;
+  const fetchActive=async()=>{
+   const collected=[];
+   for(let offset=0;;offset+=500){
+    const {data,error}=await supabase.from("orders").select(orderFields).not("status","in","(completed,cancelled)").order("created_at",{ascending:false}).order("id",{ascending:false}).range(offset,offset+499);
+    if(error)return{data:null,error};
+    const page=data||[];
+    collected.push(...page);
+    if(page.length<500)break;
+   }
+   return{data:collected,error:null};
+  };
+  const [activeResult,historyResult,ridersResult,completedResult,cancelledResult]=await Promise.all([
+   fetchActive(),
+   supabase.from("orders").select(orderFields).in("status",["completed","cancelled"]).order("created_at",{ascending:false}).order("id",{ascending:false}).range(0,199),
+   supabase.from("riders").select("*").order("created_at",{ascending:false}),
+   supabase.from("orders").select("id",{count:"exact",head:true}).eq("status","completed"),
+   supabase.from("orders").select("id",{count:"exact",head:true}).eq("status","cancelled")
+  ]);
+  if(generation!==loadGeneration.current)return;
+  for(const [label,result] of [
+   ["active deliveries",activeResult],
+   ["delivery history",historyResult],
+   ["rider applications",ridersResult],
+   ["completed-delivery count",completedResult],
+   ["cancelled-delivery count",cancelledResult]
+  ]){
+   if(result.error){setRecordsLoaded(true);toast(`Could not load ${label}: ${result.error.message}`);return}
+  }
+  const history=historyResult.data||[];
+  const rows=[...new Map([...(activeResult.data||[]),...history].map(item=>[item.id,item])).values()].sort((a,b)=>new Date(b.created_at)-new Date(a.created_at));
+  const latestIds=new Set(rows.map(item=>item.id));
+  setOrders(current=>[...new Map([...rows,...current.filter(item=>["completed","cancelled"].includes(item.status)&&!latestIds.has(item.id))].map(item=>[item.id,item])).values()]);
+  setRiders(ridersResult.data||[]);
+  setCompletedCount(completedResult.count||0);
+  setCancelledCount(cancelledResult.count||0);
+  setLastUpdated(new Date());
+  setRecordsLoaded(true);
+  if(!historyInitialized.current){
+   historyInitialized.current=true;
+   const oldest=history[history.length-1];
+   historyCursor.current=oldest?{created_at:oldest.created_at,id:oldest.id}:null;
+   setHasMoreHistory(history.length===200);
+  }
+  setSelected(current=>current?rows.find(item=>item.id===current.id)||current:null);
+ };
  const loadOlderHistory=async()=>{if(loadingHistory||!hasMoreHistory||!historyCursor.current)return;setLoadingHistory(true);try{const cursor=historyCursor.current;const {data,error}=await supabase.from("orders").select("*,customer:profiles!orders_customer_id_fkey(full_name,email),rider:riders!orders_rider_id_fkey(display_name)").in("status",["completed","cancelled"]).or(`created_at.lt.${cursor.created_at},and(created_at.eq.${cursor.created_at},id.lt.${cursor.id})`).order("created_at",{ascending:false}).order("id",{ascending:false}).range(0,199);if(error)throw error;const page=data||[];setOrders(current=>{const known=new Set(current.map(item=>item.id));return [...current,...page.filter(item=>!known.has(item.id))]});const oldest=page[page.length-1];historyCursor.current=oldest?{created_at:oldest.created_at,id:oldest.id}:cursor;setHasMoreHistory(page.length===200)}catch(error){toast(`Could not load older delivery records: ${error.message}`)}finally{setLoadingHistory(false)}};
  useEffect(()=>{if(!session||!["admin","supervisor"].includes(profile?.role))return;void load();const c=supabase.channel(`admin-live-${session.user.id}`).on("postgres_changes",{event:"*",schema:"public",table:"orders"},load).on("postgres_changes",{event:"*",schema:"public",table:"riders"},load).subscribe(status=>setLiveStatus(status==="SUBSCRIBED"?"connected":status==="CHANNEL_ERROR"||status==="TIMED_OUT"?"disconnected":"connecting"));const timer=setInterval(()=>void load(),30000);return()=>{loadGeneration.current++;clearInterval(timer);supabase.removeChannel(c)}},[session?.user?.id,profile?.role]);
+ useEffect(()=>{const syncRoute=()=>{const nextId=getAdminDeliveryId(location.pathname);setDetailId(nextId);if(nextId){setSection("deliveries");return}setSelected(null);const filters=parseAdminListFilters(location.search);setSearch(filters.search);setStatusFilter(filters.statusFilter);setDateFrom(filters.dateFrom);setDateTo(filters.dateTo)};addEventListener("popstate",syncRoute);return()=>removeEventListener("popstate",syncRoute)},[]);
+ useEffect(()=>{if(detailId)return;const nextUrl=buildAdminListUrl({search,statusFilter,dateFrom,dateTo});if(`${location.pathname}${location.search}`!==nextUrl)history.replaceState(history.state||{},"",nextUrl)},[detailId,search,statusFilter,dateFrom,dateTo]);
+ useEffect(()=>{if(detailId){window.scrollTo(0,0);return}const restoreY=Number(history.state?.adminListScrollY);requestAnimationFrame(()=>window.scrollTo(0,Number.isFinite(restoreY)?restoreY:0))},[detailId]);
+ useEffect(()=>{
+  if(!detailId||!session||!["admin","supervisor"].includes(profile?.role)){
+   if(!detailId){detailFetchId.current=null;setDetailLoading(false);setDetailError("")}
+   return;
+  }
+  const existing=orders.find(order=>order.id===detailId);
+  if(existing){setSelected(current=>current?.id===existing.id?{...current,...existing}:existing);setDetailError("");setDetailLoading(false);return}
+  if(!recordsLoaded||detailFetchId.current===detailId)return;
+  let active=true;
+  detailFetchId.current=detailId;
+  setDetailLoading(true);
+  setDetailError("");
+  supabase.from("orders").select(orderFields).eq("id",detailId).maybeSingle()
+   .then(({data,error})=>{
+    if(!active)return;
+    if(error){setDetailError(`Could not load this delivery: ${error.message}`);return}
+    if(!data){setDetailError("No delivery record was found for this ID.");return}
+    setSelected(data);
+    setOrders(current=>current.some(order=>order.id===data.id)?current:[data,...current]);
+   })
+   .catch(error=>{if(active)setDetailError(`Could not load this delivery: ${error.message}`)})
+   .finally(()=>{if(active)setDetailLoading(false)});
+  return()=>{active=false};
+ },[detailId,orders,recordsLoaded,session?.user?.id,profile?.role]);
  useEffect(()=>{if(!selected||!session||!["admin","supervisor"].includes(profile?.role)){setReviewDetails(null);return}let active=true;setReviewDetails(null);supabase.rpc("get_admin_delivery_quote",{p_order_id:selected.id}).then(({data,error})=>{if(!active)return;if(error){toast(`Could not load quote review details: ${error.message}`);return}const details=data?.[0]||null;setReviewDetails(details);if(details?.status==="pending_admin_review")setPrice(String(details.suggested_price))}).catch(error=>{if(active)toast(`Could not load quote review details: ${error.message}`)});return()=>{active=false}},[selected?.id,selected?.status,session?.user?.id,profile?.role]);
- useEffect(()=>{if(!selected||!session||!["admin","supervisor"].includes(profile?.role)){setPaymentRecords([]);setPaymentRecordsLoading(false);return}let active=true;setPaymentRecords([]);setPaymentRecordsLoading(true);const loadPaymentRecords=()=>supabase.from("payments").select("reference,status,amount,wallet_credit,currency,paystack_status,payment_method,fee,created_at,paid_at").eq("order_id",selected.id).order("created_at",{ascending:false}).then(({data,error})=>{if(!active)return;if(error){setPaymentRecordsLoading(false);toast(`Could not load payment records: ${error.message}`);return}setPaymentRecords(data||[]);setPaymentRecordsLoading(false)}).catch(error=>{if(active){setPaymentRecordsLoading(false);toast(`Could not load payment records: ${error.message}`)}});void loadPaymentRecords();const timer=setInterval(()=>void loadPaymentRecords(),15000);return()=>{active=false;clearInterval(timer)}},[selected?.id,session?.user?.id,profile?.role]);
+ useEffect(()=>{if(!selected||!session||!["admin","supervisor"].includes(profile?.role)){setPaymentRecords([]);setPaymentRecordsOrderId(null);setPaymentRecordsLoading(false);return}let active=true;setPaymentRecords([]);setPaymentRecordsOrderId(null);setPaymentRecordsLoading(true);const loadPaymentRecords=()=>supabase.from("payments").select("order_id,reference,status,amount,wallet_credit,currency,paystack_status,payment_method,fee,created_at,paid_at").eq("order_id",selected.id).order("created_at",{ascending:false}).then(({data,error})=>{if(!active)return;if(error){setPaymentRecordsLoading(false);toast(`Could not load payment records: ${error.message}`);return}setPaymentRecords(data||[]);setPaymentRecordsOrderId(selected.id);setPaymentRecordsLoading(false)}).catch(error=>{if(active){setPaymentRecordsLoading(false);toast(`Could not load payment records: ${error.message}`)}});void loadPaymentRecords();const timer=setInterval(()=>void loadPaymentRecords(),15000);return()=>{active=false;clearInterval(timer)}},[selected?.id,session?.user?.id,profile?.role]);
  const approve=async(id,yes)=>{const {error}=await supabase.rpc("approve_rider",{p_rider_id:id,p_approved:yes});if(error)return toast(error.message);load();if(!yes)return toast("Rider rejected");try{await api("notify",{type:"rider_approved",riderId:id},session.access_token);toast("Rider approved and confirmation email sent.")}catch(notificationError){console.error("Rider approval saved, but notification email failed",notificationError);toast(`Rider approved in Supabase, but confirmation email failed: ${notificationError.message}`)}};
  const notifyDispatchAlert=async alertId=>api("notify",{type:"dispatch_admin_alert",alertId},session.access_token);
  const verifyPayment=async payment=>{
-  if(!selected||payment.status!=="pending"||verifyingPayment)return;
+  if(!canVerifyDeliveryPayment(selected,payment)||verifyingPayment)return;
   setVerifyingPayment(payment.reference);
   try{
    const result=await api("verify-paystack-payment",{orderId:selected.id,reference:payment.reference},session.access_token);
@@ -929,7 +1007,7 @@ function Admin({session,profile,open,toast}){
  };
  const setFinal=async()=>{
   if(approvalInProgress.current)return;
-  if(!selected||reviewDetails?.status!=="pending_admin_review")return toast("This delivery quote is no longer awaiting review. Refresh the record before making changes.");
+  if(!canApproveDeliveryQuote(selected,reviewDetails))return toast("This delivery quote is no longer awaiting review. Refresh the record before making changes.");
   const finalPrice=Number(price);
   if(!Number.isFinite(finalPrice)||finalPrice<=0)return toast("Enter a valid approved price.");
   const orderId=selected.id;
@@ -953,60 +1031,83 @@ function Admin({session,profile,open,toast}){
    setApprovingQuote(false);
   }
  };
- const rejectQuote=async()=>{if(!selected)return;loadGeneration.current++;const {data,error}=await supabase.rpc("reject_delivery_quote",{p_order_id:selected.id,p_admin_note:adminNote||null});if(error)return toast(error.message);if(!data?.id||data.id!==selected.id)return toast("The rejection was not confirmed. Refresh the record before proceeding.");const [orderResult,reviewResult]=await Promise.all([supabase.from("orders").select("*").eq("id",selected.id).single(),supabase.rpc("get_admin_delivery_quote",{p_order_id:selected.id})]);if(orderResult.error||reviewResult.error)return toast("The rejection request completed, but its saved status could not be verified. Refresh before continuing.");const verifiedOrder={...selected,...orderResult.data},verifiedReview=reviewResult.data?.[0];if(verifiedOrder.status!=="rejected"||verifiedReview?.status!=="rejected")return toast("The database did not confirm the rejected status. Refresh the record or contact support.");setSelected(verifiedOrder);setOrders(current=>current.map(order=>order.id===verifiedOrder.id?{...order,...verifiedOrder}:order));setReviewDetails(verifiedReview);setAdminNote("");toast("Delivery quote rejection saved and verified.");void load()};
+ const rejectQuote=async()=>{if(!canApproveDeliveryQuote(selected,reviewDetails))return toast("This delivery quote is no longer awaiting review. Refresh the record before making changes.");loadGeneration.current++;const {data,error}=await supabase.rpc("reject_delivery_quote",{p_order_id:selected.id,p_admin_note:adminNote||null});if(error)return toast(error.message);if(!data?.id||data.id!==selected.id)return toast("The rejection was not confirmed. Refresh the record before proceeding.");const [orderResult,reviewResult]=await Promise.all([supabase.from("orders").select("*").eq("id",selected.id).single(),supabase.rpc("get_admin_delivery_quote",{p_order_id:selected.id})]);if(orderResult.error||reviewResult.error)return toast("The rejection request completed, but its saved status could not be verified. Refresh before continuing.");const verifiedOrder={...selected,...orderResult.data},verifiedReview=reviewResult.data?.[0];if(verifiedOrder.status!=="rejected"||verifiedReview?.status!=="rejected")return toast("The database did not confirm the rejected status. Refresh the record or contact support.");setSelected(verifiedOrder);setOrders(current=>current.map(order=>order.id===verifiedOrder.id?{...order,...verifiedOrder}:order));setReviewDetails(verifiedReview);setAdminNote("");toast("Delivery quote rejection saved and verified.");void load()};
  const active=orders.filter(o=>!["completed","cancelled"].includes(o.status));
- const filteredOrders=orders.filter(order=>{
-  const query=search.trim().toLowerCase();
-  const matchesQuery=!query||[order.tracking_number,order.customer?.full_name,order.pickup_address,order.dropoff_address,order.rider?.display_name].some(value=>String(value||"").toLowerCase().includes(query));
-  return matchesQuery&&(statusFilter==="all"||order.status===statusFilter);
- });
+ const filteredOrders=filterAdminDeliveries(orders,{search,statusFilter,dateFrom,dateTo});
  const awaitingPrice=active.filter(order=>["pending_admin_review","price_review"].includes(order.status)).length;
- const awaitingRider=active.filter(order=>["paid","searching"].includes(order.status)&&!order.rider_id).length;
- const activeDispatches=active.filter(order=>["accepted","picked_up","on_the_way","at_door","delivered"].includes(order.status)).length;
+ const inTransit=active.filter(order=>["accepted","picked_up","on_the_way","at_door","in_transit"].includes(order.status)).length;
+ const totalDeliveries=active.length+(completedCount||0)+(cancelledCount||0);
+ const clearFilters=()=>{setSearch("");setStatusFilter("all");setDateFrom("");setDateTo("")};
+ const showRecords=(filter="all")=>{setSection("deliveries");setSearch("");setDateFrom("");setDateTo("");setStatusFilter(filter);window.scrollTo({top:0,behavior:"smooth"})};
+ const openDelivery=order=>{setSelected(order);setPrice(String(order.final_price||""));setAdminNote("");history.replaceState({...history.state,adminListScrollY:window.scrollY},"",buildAdminListUrl({search,statusFilter,dateFrom,dateTo}));history.pushState({adminDeliveryId:order.id},"",`/admin/deliveries/${encodeURIComponent(order.id)}${location.search}`);setSection("deliveries");setDetailId(order.id)};
+ const backToRecords=()=>{if(history.state?.adminDeliveryId===detailId&&history.length>1){history.back();return}history.replaceState({adminListScrollY:0},"",buildAdminListUrl({search,statusFilter,dateFrom,dateTo}));setSelected(null);setDetailId(null)};
+ const currentStatuses=[...new Set(orders.map(order=>order.status).filter(Boolean))].sort();
+ const visiblePaymentRecords=paymentRecordsOrderId===selected?.id?paymentRecords:[];
  if(!session)return <main className="center admin-signin"><div className="admin-signin-card"><button className="primary big" onClick={()=>open("admin","login")}><LogIn size={18}/> Sign in</button><div><span className="eyebrow">FEMMADEXDRIVE OPERATIONS</span><h1>Admin sign in</h1><p>Sign in to open the live operations control hub.</p></div></div></main>;
  if(!["admin","supervisor"].includes(profile?.role))return <Blocked title="Not authorized"/>;
+ if(detailId){
+  return <main className="page admin-dashboard admin-detail-page">
+   <div className="admin-detail-toolbar"><button className="secondary" onClick={backToRecords}>← Back to Delivery Records</button><button className="secondary" onClick={()=>location.reload()}><RefreshCw size={16}/> Refresh delivery</button></div>
+   {detailLoading&&!selected&&<section className="panel"><p>Loading delivery details…</p></section>}
+   {detailError&&<section className="panel error" role="alert">{detailError}</section>}
+   {selected?.id===detailId&&<>
+    <header className="admin-detail-heading"><div><span className="eyebrow">DELIVERY DETAILS</span><h1>{selected.tracking_number||selected.id}</h1><small>Created {fmt(selected.created_at)} · {selected.id}</small></div><span className={`admin-status-pill status-${selected.status}`}>{statusLabels[selected.status]||selected.status}</span></header>
+    <div className="admin-detail-sections">
+     <section className="panel admin-detail-section"><h2>Delivery Summary</h2><div className="admin-detail-grid">
+      <span><small>Tracking number</small><b>{selected.tracking_number||"—"}</b></span><span><small>Current status</small><b>{statusLabels[selected.status]||selected.status}</b></span><span><small>Creation date</small><b>{fmt(selected.created_at)}</b></span><span><small>Delivery type</small><b>{selected.journey_type==="interstate"?"Interstate delivery":"Local delivery"}</b></span><span><small>Delivery speed</small><b>{deliverySpeedLabels[selected.delivery_speed]||selected.delivery_speed||"—"}</b></span><span><small>Requested pickup date</small><b>{formatPickupDate(selected.requested_pickup_date)}</b></span>
+     </div></section>
+     <section className="panel admin-detail-section"><h2>Customer Information</h2><div className="admin-detail-grid">
+      <span><small>Customer</small><b>{selected.customer?.full_name||"Customer"}</b></span><span><small>Customer email</small><b>{selected.customer?.email||"Email unavailable"}</b></span><span><small>Customer ID</small><b>{selected.customer_id||"—"}</b></span><span><small>Recipient</small><b>{selected.recipient_name||"Not provided"}</b></span><span><small>Recipient contact</small><b>{selected.recipient_phone||"Phone unavailable"}</b></span>
+     </div></section>
+     <section className="panel admin-detail-section"><h2>Pickup and Destination</h2><div className="admin-detail-grid">
+      <span><small>Pickup address</small><b>{selected.pickup_address||"—"}</b><small>{selected.pickup_latitude}, {selected.pickup_longitude}</small><MapLink label="Open pickup map" address={selected.pickup_address} lat={selected.pickup_latitude} lng={selected.pickup_longitude}/></span><span><small>Destination address</small><b>{selected.dropoff_address||"—"}</b><small>{selected.dropoff_latitude}, {selected.dropoff_longitude}</small><MapLink label="Open destination map" address={selected.dropoff_address} lat={selected.dropoff_latitude} lng={selected.dropoff_longitude}/></span><span><small>Route distance / ETA</small><b>{selected.distance_km||"—"} km · {selected.duration_minutes||"—"} min</b><small>{selected.distance_meters??reviewDetails?.distance_meters??"—"} m · {selected.duration_seconds??reviewDetails?.duration_seconds??"—"} sec</small></span>
+     </div></section>
+     <section className="panel admin-detail-section"><h2>Package Information</h2><div className="admin-detail-grid">
+      <span><small>Package category</small><b>{packageCategoryLabels[packageCategoryForOrder(selected)]}</b></span><span><small>Description</small><b>{selected.goods_description||"Not provided"}</b></span><span><small>Weight</small><b>{selected.weight_kg===null||selected.weight_kg===undefined?"Not provided":`${selected.weight_kg} kg`}</b></span><span><small>Dimensions</small><b>{[selected.length_cm,selected.width_cm,selected.height_cm].some(value=>value!==null&&value!==undefined)?`${selected.length_cm||"—"} × ${selected.width_cm||"—"} × ${selected.height_cm||"—"} cm`:"Not provided"}</b></span><span><small>Vehicle</small><b>{selected.vehicle_type||"—"}</b></span>
+     </div></section>
+     <section className="panel admin-detail-section"><h2>Quotation and Payment</h2><div className="admin-detail-grid">
+      <span><small>System-generated price</small><b>{reviewDetails?money(reviewDetails.suggested_price):selected.system_price?money(selected.system_price):"—"}</b></span><span><small>Admin-approved final price</small><b>{reviewDetails?.status==="approved"&&reviewDetails.approved_price?money(reviewDetails.approved_price):selected.final_price?money(selected.final_price):"Not approved"}</b></span><span><small>Quote review status</small><b>{reviewDetails?.status?.replaceAll("_"," ")||"Review record unavailable"}</b></span><span><small>Customer quotation response</small><b>{selected.quote_customer_response==="accepted"?"Accepted":selected.quote_customer_response==="rejected"?"Declined":"No response yet"}</b><small>{selected.quote_customer_responded_at?fmt(selected.quote_customer_responded_at):"Awaiting customer response"}</small></span><span><small>Payment status</small><b>{selected.payment_status||"unpaid"}</b></span>
+     </div>
+     <section className="admin-payment-records" aria-label="Payment records"><h3>Payment records</h3>{visiblePaymentRecords.length?visiblePaymentRecords.map(payment=><div className="admin-payment-record" key={payment.reference}><span><b>{payment.status}</b><small>{payment.reference}</small><small>{payment.paystack_status||payment.payment_method||"Status not returned"} · {fmt(payment.created_at)}</small>{canVerifyDeliveryPayment(selected,payment)&&<button className="secondary" disabled={!!verifyingPayment} onClick={()=>verifyPayment(payment)}>{verifyingPayment===payment.reference?"Checking Paystack…":"Verify payment with Paystack"}</button>}</span><strong>{money(payment.amount)}{Number(payment.wallet_credit)>0?` + ${money(payment.wallet_credit)} credit`:""}</strong></div>):<p>{paymentRecordsLoading?"Loading payment records…":selected.payment_status==="paid"?"No payment transaction details are available for this delivery.":"No payment attempts recorded for this delivery."}</p>}</section>
+     {reviewDetails?.reviewed_at&&<p className="address-hint">Reviewed {fmt(reviewDetails.reviewed_at)} · Admin note: {reviewDetails.admin_note||"—"}</p>}
+     {canApproveDeliveryQuote(selected,reviewDetails)&&<div className="form admin-approval-form"><h3>Quotation approval</h3><label>Approved customer price (NGN)<input type="number" min="1" step="1" value={price} onChange={event=>setPrice(event.target.value)}/></label><label>Admin note (optional)<textarea maxLength="1000" value={adminNote} onChange={event=>setAdminNote(event.target.value)}/></label><div className="actions"><button className="primary" disabled={approvingQuote||!Number(price)} onClick={setFinal}>{approvingQuote?"Saving approval…":"Approve Quotation"}</button><button className="secondary" disabled={approvingQuote} onClick={rejectQuote}>Reject quote</button></div></div>}
+     </section>
+     <section className="panel admin-detail-section"><h2>Driver and Delivery Progress</h2><div className="admin-detail-grid"><span><small>Assigned driver</small><b>{selected.rider?.display_name||"No driver assigned"}</b><small>{selected.rider_id||""}</small></span><span><small>Current delivery status</small><b>{statusLabels[selected.status]||selected.status}</b></span></div><AdminDispatchControls supabase={supabase} session={session} profile={profile} orders={orders} riders={riders} selected={selected} toast={toast} refresh={load} notifyAdmin={notifyDispatchAlert} detailMode/></section>
+    </div>
+   </>}
+  </main>
+ }
  return <main className="page admin-dashboard">
-  <div className="admin-head"><div><span className="eyebrow">OPERATIONS</span><h1>FemmaDexDrive control</h1><p>Review suggested delivery prices before customers can pay.</p><small className={`live-indicator ${liveStatus}`}>{liveStatus==="connected"?"Live updates connected":liveStatus==="disconnected"?"Live updates interrupted":"Connecting to live updates"}{lastUpdated?` · Updated ${lastUpdated.toLocaleTimeString()}`:""}</small></div><button className="secondary" onClick={load}><RefreshCw/> Refresh</button></div>
-  <div className="metrics"><Metric n={active.length} t="Active records"/><Metric n={awaitingPrice} t="Price reviews"/><Metric n={awaitingRider} t="Awaiting rider"/><Metric n={activeDispatches} t="In dispatch"/><Metric n={completedCount??"—"} t="Completed deliveries"/><Metric n={riders.filter(r=>r.is_online).length} t="Riders online"/></div>
-  <nav className="admin-quick-nav" aria-label="Operations dashboard sections"><a href="#admin-support"><Headphones size={17}/> Customer chats</a><a href="#admin-records"><Package size={17}/> Delivery activity</a><a href="#admin-riders"><Bike size={17}/> Rider fleet</a><a href="#admin-dispatch"><Navigation size={17}/> Dispatch control</a><a href="#admin-calls"><Phone size={17}/> Delivery calls</a></nav>
-  <AdminSupportInbox supabase={supabase} session={session} toast={toast}/>
-  <div className="grid">
-   <section className="panel admin-records" id="admin-records"><div className="panel-head"><h2>Delivery records</h2><span>{orders.length} loaded</span></div><div className="admin-filters"><input aria-label="Search delivery records" placeholder="Search tracking, customer, address, rider" value={search} onChange={event=>setSearch(event.target.value)}/><select aria-label="Filter by delivery status" value={statusFilter} onChange={event=>setStatusFilter(event.target.value)}><option value="all">All statuses</option>{[...new Set(orders.map(order=>order.status))].sort().map(status=><option key={status} value={status}>{statusLabels[status]||status}</option>)}</select></div>{filteredOrders.length?filteredOrders.map(order=><button className="order" key={order.id} disabled={approvingQuote} onClick={()=>{setSelected(order);setPrice(String(order.final_price||""));setAdminNote("")}}><div><b>{order.tracking_number}</b><small>{order.customer?.full_name||"Customer"} · {fmt(order.created_at)}</small></div><span>{statusLabels[order.status]||order.status}</span><strong>{["pending_admin_review","price_review","rejected","expired"].includes(order.status)?"Review required":money(order.final_price)}</strong></button>):<Empty text="No delivery records match these filters."/>}{hasMoreHistory&&<button className="secondary history-more" disabled={loadingHistory} onClick={loadOlderHistory}>{loadingHistory?"Loading records…":"Load older records"}</button>}</section>
-   <section className="panel admin-riders" id="admin-riders"><h2>Rider applications</h2>{riders.filter(r=>r.approval_status==="pending").map(r=><div className="job" key={r.id}><b>{r.display_name}</b><p>{r.vehicle_type} · {r.vehicle_registration}</p><div className="actions"><button className="primary" onClick={()=>approve(r.id,true)}>Approve</button><button className="secondary" onClick={()=>approve(r.id,false)}>Reject</button></div></div>)}{riders.filter(r=>r.approval_status==="pending").length===0&&<Empty text="No pending rider applications."/>}</section>
-  </div>
-  {selected&&<section className="panel">
-   <h2>{selected.tracking_number}</h2>
-   <div className="detail">
-    <span><small>Customer</small><b>{selected.customer?.full_name||"Customer"}</b><small>{selected.customer?.email||"Email unavailable"}</small></span>
-    <span><small>Pickup</small><b>{selected.pickup_address}</b><small>{selected.pickup_latitude}, {selected.pickup_longitude}</small></span>
-    <span><small>Requested pickup date</small><b>{formatPickupDate(selected.requested_pickup_date)}</b><small>Customer preference · confirm availability</small></span>
-    <span><small>Drop-off</small><b>{selected.dropoff_address}</b><small>{selected.dropoff_latitude}, {selected.dropoff_longitude}</small></span>
-    <span><small>Recipient</small><b>{selected.recipient_name||"Not provided"}</b><small>{selected.recipient_phone||"Phone unavailable"}</small></span>
-    <span><small>Package category / contents</small><b>{packageCategoryLabels[packageCategoryForOrder(selected)]}</b><small>{selected.goods_description} · {selected.weight_kg===null?"Actual weight not provided":`${selected.weight_kg} kg`}</small></span>
-    <span><small>Dimensions</small><b>{[selected.length_cm,selected.width_cm,selected.height_cm].some(value=>value!==null)?`${selected.length_cm||"—"} × ${selected.width_cm||"—"} × ${selected.height_cm||"—"} cm`:"Not provided"}</b></span>
-    <span><small>Road distance / ETA</small><b>{selected.distance_km||"—"} km · {selected.duration_minutes||"—"} min</b><small>{selected.distance_meters??reviewDetails?.distance_meters??"—"} m · {selected.duration_seconds??reviewDetails?.duration_seconds??"—"} sec</small></span>
-    <span><small>Vehicle</small><b>{selected.vehicle_type}</b></span>
-    <span><small>System suggested price</small><b>{reviewDetails?money(reviewDetails.suggested_price):selected.status==="price_review"?money(selected.system_price):"—"}</b></span>
-    <span><small>Approved price</small><b>{reviewDetails?.status==="approved"&&reviewDetails.approved_price?money(reviewDetails.approved_price):"Not approved"}</b></span>
-    <span><small>Quote review</small><b>{reviewDetails?.status?.replaceAll("_"," ")||"Review record unavailable"}</b></span>
-    <span><small>Customer quotation decision</small><b>{selected.quote_customer_response==="accepted"?"Accepted":selected.quote_customer_response==="rejected"?"Declined":"No response yet"}</b><small>{selected.quote_customer_responded_at?fmt(selected.quote_customer_responded_at):"Awaiting customer response"}</small></span>
-    <span><small>Payment</small><b>{selected.payment_status}</b></span>
-    <span><small>Status</small><b>{statusLabels[selected.status]||selected.status}</b></span>
+  <div className="admin-head"><div><span className="eyebrow">OPERATIONS</span><h1>FemmaDexDrive control</h1><p>Delivery operations, customer support and administration.</p><small className={`live-indicator ${liveStatus}`}>{liveStatus==="connected"?"Live updates connected":liveStatus==="disconnected"?"Live updates interrupted":"Connecting to live updates"}{lastUpdated?` · Updated ${lastUpdated.toLocaleTimeString()}`:""}</small></div><button className="secondary" onClick={load}><RefreshCw/> Refresh</button></div>
+  <nav className="admin-section-tabs" aria-label="Admin dashboard sections">
+   {[["overview","Overview"],["deliveries","Delivery Records"],["operations","Operations"],["customers","Customers & Support"],["pricing","Pricing & Finance"]].map(([id,label])=><button type="button" key={id} className={section===id?"active":""} aria-current={section===id?"page":undefined} onClick={()=>setSection(id)}>{label}</button>)}
+  </nav>
+  {section==="overview"&&<section className="admin-overview">
+   <div className="admin-overview-heading"><div><span className="eyebrow">DASHBOARD OVERVIEW</span><h2>Delivery operations at a glance</h2></div><small>{lastUpdated?`Last updated ${lastUpdated.toLocaleTimeString()}`:"Loading latest data"}</small></div>
+   <div className="metrics admin-overview-metrics">
+    <button type="button" className="metric" onClick={()=>showRecords("all")}><b>{recordsLoaded?totalDeliveries:"—"}</b><span>Total deliveries · View records</span></button>
+    <button type="button" className="metric" onClick={()=>showRecords("pending_review")}><b>{awaitingPrice}</b><span>Pending admin approval · View records</span></button>
+    <button type="button" className="metric" onClick={()=>showRecords("awaiting_payment")}><b>{active.filter(order=>order.status==="awaiting_payment").length}</b><span>Awaiting payment · View records</span></button>
+    <button type="button" className="metric" onClick={()=>showRecords("in_transit_group")}><b>{inTransit}</b><span>In transit · View records</span></button>
+    <button type="button" className="metric" onClick={()=>showRecords("completed")}><b>{completedCount??"—"}</b><span>Completed · View records</span></button>
+    <button type="button" className="metric" onClick={()=>showRecords("cancelled")}><b>{cancelledCount??"—"}</b><span>Cancelled · View records</span></button>
    </div>
-   <section className="admin-payment-records" aria-label="Payment records"><h3>Payment records</h3>{paymentRecords.length?paymentRecords.map(payment=><div className="admin-payment-record" key={payment.reference}><span><b>{payment.status}</b><small>{payment.reference}</small><small>{payment.paystack_status||payment.payment_method||"Status not returned"} · {fmt(payment.created_at)}</small>{payment.status==="pending"&&<button className="secondary" disabled={!!verifyingPayment} onClick={()=>verifyPayment(payment)}>{verifyingPayment===payment.reference?"Checking Paystack…":"Verify payment with Paystack"}</button>}</span><strong>{money(payment.amount)}{Number(payment.wallet_credit)>0?` + ${money(payment.wallet_credit)} credit`:""}</strong></div>):<p>{paymentRecordsLoading?"Loading payment records…":selected.payment_status==="paid"?"No payment transaction details are available for this delivery.":"No payment attempts recorded for this delivery."}</p>}</section>
-   {reviewDetails?.reviewed_at&&<p className="address-hint">Reviewed {fmt(reviewDetails.reviewed_at)} · Admin note: {reviewDetails.admin_note||"—"}</p>}
-   {reviewDetails?.status==="pending_admin_review"&&<div className="form">
-    <label>Approved customer price (NGN)<input type="number" min="1" step="1" value={price} onChange={event=>setPrice(event.target.value)}/></label>
-    <label>Admin note (optional)<textarea maxLength="1000" value={adminNote} onChange={event=>setAdminNote(event.target.value)}/></label>
-    <div className="actions"><button className="primary" disabled={approvingQuote||!Number(price)} onClick={setFinal}>{approvingQuote?"Saving approval…":"Approve price and send to customer"}</button><button className="secondary" disabled={approvingQuote} onClick={rejectQuote}>Reject quote</button></div>
-   </div>}
+   <section className="panel admin-overview-recent"><div className="panel-head"><div><span className="eyebrow">RECENT ACTIVITY</span><h2>Recent deliveries</h2></div><button type="button" className="secondary" onClick={()=>showRecords("all")}>View all records <ArrowRight size={16}/></button></div>
+    {orders.slice(0,6).map(order=><article className="admin-delivery-row compact" key={order.id}><div><b>{order.tracking_number||order.id}</b><small>{order.customer?.full_name||"Customer"} · {fmt(order.created_at)}</small></div><span className={`admin-status-pill status-${order.status}`}>{statusLabels[order.status]||order.status}</span><button type="button" className="secondary" onClick={()=>openDelivery(order)}>View Details</button></article>)}
+    {!orders.length&&<Empty text={recordsLoaded?"No delivery records have been loaded yet.":"Loading delivery records…"}/>}
+   </section>
+   <div className="admin-tool-shortcuts"><button type="button" className="secondary" onClick={()=>setSection("operations")}><Bike size={17}/> Operations and rider fleet</button><button type="button" className="secondary" onClick={()=>setSection("customers")}><Headphones size={17}/> Customer support</button><button type="button" className="secondary" onClick={()=>setSection("pricing")}><WalletCards size={17}/> Pricing and finance</button></div>
   </section>}
-  <AdminDispatchControls supabase={supabase} session={session} profile={profile} orders={orders} riders={riders} selected={selected} toast={toast} refresh={load} notifyAdmin={notifyDispatchAlert}/>
-  {profile.role==="admin"&&<AdminWalletPayouts session={session} supabase={supabase} toast={toast}/>}
+  {section==="deliveries"&&<section className="panel admin-records" id="admin-records"><div className="panel-head"><div><span className="eyebrow">DELIVERY MANAGEMENT</span><h2>Delivery records</h2></div><span>{filteredOrders.length} shown · {orders.length} loaded</span></div>
+   <div className="admin-filters admin-record-filters"><label>Search records<input aria-label="Search by tracking number, customer or delivery ID" placeholder="Tracking number, customer name or delivery ID" value={search} onChange={event=>setSearch(event.target.value)}/></label><label>Status<select aria-label="Filter by delivery status" value={statusFilter} onChange={event=>setStatusFilter(event.target.value)}><option value="all">All statuses</option>{currentStatuses.map(status=><option key={status} value={status}>{statusLabels[status]||status}</option>)}{currentStatuses.some(status=>["pending_admin_review","price_review"].includes(status))&&<option value="pending_review">Pending admin approval</option>}{currentStatuses.some(status=>["accepted","picked_up","on_the_way","at_door","in_transit"].includes(status))&&<option value="in_transit_group">In transit</option>}</select></label><label>Created from<input type="date" value={dateFrom} onChange={event=>setDateFrom(event.target.value)}/></label><label>Created to<input type="date" value={dateTo} onChange={event=>setDateTo(event.target.value)}/></label><button type="button" className="secondary admin-clear-filters" onClick={clearFilters}>Clear filters</button></div>
+   {filteredOrders.length?filteredOrders.map(order=><article className="admin-delivery-row" key={order.id}><div><b>{order.tracking_number||order.id}</b><small>{order.customer?.full_name||"Customer"} · {fmt(order.created_at)}</small><small className="admin-route-summary">{order.pickup_address||"Pickup unavailable"} → {order.dropoff_address||"Destination unavailable"}</small><small className="admin-delivery-id">{order.id}</small></div><span className={`admin-status-pill status-${order.status}`}>{statusLabels[order.status]||order.status}</span><strong>{["pending_admin_review","price_review","rejected","expired"].includes(order.status)?"Review required":money(order.final_price)}</strong><button type="button" className="secondary" disabled={approvingQuote} onClick={()=>openDelivery(order)}>View Details <ArrowRight size={15}/></button></article>):<Empty text={recordsLoaded?"No delivery matches the selected search, status and date filters.":"Loading delivery records…"}/>}
+   {hasMoreHistory&&<button className="secondary history-more" disabled={loadingHistory} onClick={loadOlderHistory}>{loadingHistory?"Loading records…":"Load older records"}</button>}
+  </section>}
+  {section==="operations"&&<div className="admin-tool-sections"><section className="panel admin-tool-section"><span className="eyebrow">OPERATIONS</span><h2>Dispatch and rider fleet</h2><AdminDispatchControls supabase={supabase} session={session} profile={profile} orders={orders} riders={riders} selected={null} toast={toast} refresh={load} notifyAdmin={notifyDispatchAlert}/></section><section className="panel admin-tool-section" id="admin-riders"><h2>Rider applications</h2>{riders.filter(r=>r.approval_status==="pending").map(r=><div className="job" key={r.id}><b>{r.display_name}</b><p>{r.vehicle_type} · {r.vehicle_registration}</p><div className="actions"><button className="primary" onClick={()=>approve(r.id,true)}>Approve</button><button className="secondary" onClick={()=>approve(r.id,false)}>Reject</button></div></div>)}{riders.filter(r=>r.approval_status==="pending").length===0&&<Empty text="No pending rider applications."/>}</section><AdminCallLogs session={session} toast={toast}/></div>}
+  {section==="customers"&&<div className="admin-tool-sections"><section className="panel admin-tool-section"><span className="eyebrow">CUSTOMER SUPPORT</span><h2>Customer conversations</h2><AdminSupportInbox supabase={supabase} session={session} toast={toast}/></section><CustomerCareAdmin supabase={supabase} toast={toast}/></div>}
+  {section==="pricing"&&<div className="admin-tool-sections"><section className="panel admin-tool-section"><span className="eyebrow">PRICING AND ROUTES</span><h2>Route operations and pricing</h2><InterstateOperations supabase={supabase} session={session} toast={toast}/></section><section className="panel admin-tool-section"><span className="eyebrow">PROMOTIONS</span><h2>Coupons</h2><CouponAdmin supabase={supabase} session={session} profile={profile} toast={toast}/></section>{profile.role==="admin"&&<section className="panel admin-tool-section"><span className="eyebrow">FINANCE</span><h2>Wallet and payouts</h2><AdminWalletPayouts session={session} supabase={supabase} toast={toast}/></section>}</div>}
  </main>
 }
-function Metric({n,t}){return <div className="metric"><b>{n}</b><span>{t}</span></div>}
-
 function AdminCallLogs({session,toast}){
  const [calls,setCalls]=useState([]),[loading,setLoading]=useState(true);
  const load=async()=>{const {data,error}=await supabase.from("call_logs").select("id,call_type,status,started_at,duration_seconds,order:orders!call_logs_order_id_fkey(tracking_number),caller:profiles!call_logs_caller_id_fkey(full_name,email),receiver:profiles!call_logs_receiver_id_fkey(full_name,email)").order("created_at",{ascending:false}).limit(100);if(error){toast(error.message);setLoading(false);return}setCalls(data||[]);setLoading(false)};

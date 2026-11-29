@@ -99,9 +99,9 @@ test("Paystack completion accepts approved quotes and records their successful p
 });
 
 test("admin dashboard distinguishes the reviewed quote price from the order's final price",()=>{
- assert.match(adminUi,/reviewDetails\?\.status==="approved"&&reviewDetails\.approved_price\?money\(reviewDetails\.approved_price\):"Not approved"/);
+ assert.match(adminUi,/reviewDetails\?\.status==="approved"&&reviewDetails\.approved_price\?money\(reviewDetails\.approved_price\):selected\.final_price\?money\(selected\.final_price\):"Not approved"/);
  assert.match(adminUi,/Quote review/);
- assert.match(adminUi,/from\("payments"\)\.select\("reference,status,amount,wallet_credit,currency,paystack_status,payment_method,fee,created_at,paid_at"\)/);
+ assert.match(adminUi,/from\("payments"\)\.select\("order_id,reference,status,amount,wallet_credit,currency,paystack_status,payment_method,fee,created_at,paid_at"\)/);
  assert.match(adminUi,/admin-payment-records/);
  assert.match(adminUi,/This delivery quote is no longer awaiting review/);
  assert.doesNotMatch(adminUi,/!reviewDetails&&\["price_review","awaiting_payment"\]/);

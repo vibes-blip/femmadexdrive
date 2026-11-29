@@ -10,6 +10,7 @@ const privateLocationsMigration = read("../supabase/migrations/009_private_unass
 const packageUi = read("../../frontend/src/App.jsx");
 const riderOffersUi = read("../../frontend/src/RiderDispatch.jsx");
 const paymentHandler = read("../netlify/functions/create-paystack-payment.mjs");
+const paymentEligibility = read("../netlify/functions/_quote-payment-eligibility.mjs");
 const paymentMigration = read("../supabase/migrations/005_paystack_idempotency.sql");
 
 test("unassigned rider offers redact private locations and recipient details", () => {
@@ -44,11 +45,11 @@ test("the published package suggestions use supported dispatch vehicle categorie
 });
 
 test("checkout requires the approved unpaid quote and sends its exact approved amount", () => {
-  assert.match(paymentHandler, /quote\.status\s*!==\s*"approved"/);
+  assert.match(paymentEligibility, /quote\?\.status!=="approved"/);
   assert.match(paymentHandler, /orderStatus\s*!==\s*"approved"/);
   assert.match(paymentHandler, /prepare_approved_delivery_quote_payment/);
   assert.match(paymentHandler, /o\.payment_status\s*!==\s*"unpaid"/);
-  assert.match(paymentHandler, /Number\(quote\.approved_price\)\s*!==\s*Number\(o\.final_price\)/);
+  assert.match(paymentEligibility, /Math\.round\(finalPrice\*100\)!==Math\.round\(approvedPrice\*100\)/);
   assert.match(paymentHandler, /amount:\s*Math\.round\(amountDue\s*\*\s*100\)/);
   assert.match(paymentHandler, /reserve_customer_delivery_payment/);
   assert.match(paymentHandler, /settle_customer_wallet_payment/);

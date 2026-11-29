@@ -6,10 +6,19 @@ import {toastType} from "../../frontend/src/toast-type.js";
 
 const read=path=>readFileSync(new URL(path,import.meta.url),"utf8");
 const migration=read("../supabase/migrations/029_delivery_coupons.sql");
+const originalQuoteMigration=read("../supabase/migrations/011_delivery_quote_review.sql");
 const reconciliationMigration=read("../supabase/migrations/034_reconcile_pending_quote_approval.sql");
+const statusAwareMigration=read("../supabase/migrations/035_status_aware_quote_approval.sql");
 const app=read("../../frontend/src/App.jsx");
 const approvalSource=read("../../frontend/src/admin-quote-approval.js");
 const toastSource=read("../../frontend/src/toast-type.js");
+const functionBody=(source,name)=>{
+ const start=source.indexOf(`create or replace function public.${name}`);
+ assert.notEqual(start,-1,`Expected function ${name} to exist`);
+ const end=source.indexOf("$$;",start);
+ assert.notEqual(end,-1,`Expected function ${name} to end`);
+ return source.slice(start,end);
+};
 
 test("operations can approve a valid quote by setting its price in one step",()=>{
  const functionStart=migration.indexOf("create or replace function public.approve_delivery_quote");
@@ -25,7 +34,7 @@ test("operations can approve a valid quote by setting its price in one step",()=
  assert.match(approval,/returns public\.orders/);
  assert.match(approval,/set pre_discount_price=p_price,approved_price=chargeable_price/);
  assert.doesNotMatch(app,/vehicleReviewReason|verifyQuoteVehicle|Save verified vehicle/);
- assert.match(app,/Approve price and send to customer/);
+ assert.match(app,/Approve Quotation/);
  assert.match(priceUpdate,/for update/i);
  assert.match(priceUpdate,/set approved_price = p_price,\s*status = 'approved',\s*reviewed_by = auth\.uid\(\),\s*reviewed_at = now\(\)/i);
  assert.match(priceUpdate,/set final_price = p_price,\s*status = 'approved'[\s\S]*payment_status = 'unpaid'/i);
@@ -39,7 +48,7 @@ test("operations can approve a valid quote by setting its price in one step",()=
  assert.match(app,/toast\("Price approval and saved customer price verified\."\)/);
  assert.match(app,/if\(approvalInProgress\.current\)return/);
  assert.match(app,/setApprovingQuote\(true\)/);
- assert.match(app,/approvingQuote\?"Saving approval…":"Approve price and send to customer"/);
+ assert.match(app,/approvingQuote\?"Saving approval…":"Approve Quotation"/);
  assert.match(toastSource,/did not confirm\|was not confirmed/);
 });
 
@@ -105,6 +114,25 @@ test("a mismatched saved quote price is rejected",async()=>{
  const rows={...approvedRows,orderData:{...approvedRows.orderData,final_price:80},reviewData:[{...approvedRows.reviewData[0],approved_price:70}]};
  const {supabase}=approvalFixture(rows);
  await assert.rejects(approveQuoteAndVerify({supabase,orderId:"order-1",price:100}),/final price=80, approved price=70/);
+});
+
+test("database approval, rejection, and payment guards exclude cancelled or paid orders",()=>{
+ const originalPriceSetter=functionBody(originalQuoteMigration,"set_order_price");
+ const reconciledPriceSetter=functionBody(reconciliationMigration,"set_order_price");
+ const statusAwarePriceSetter=functionBody(statusAwareMigration,"set_order_price");
+ const rejectQuote=functionBody(originalQuoteMigration,"reject_delivery_quote");
+ const paymentApply=functionBody(originalQuoteMigration,"apply_paystack_payment");
+
+ assert.match(originalPriceSetter,/where id = p_order_id\s+and status = 'pending_admin_review'\s+and payment_status = 'unpaid'/);
+ assert.match(reconciledPriceSetter,/where id = p_order_id\s+and status in \('pending_admin_review','awaiting_payment'\)\s+and payment_status = 'unpaid'/);
+ assert.match(statusAwarePriceSetter,/where id = p_order_id\s+and status = 'pending_admin_review'\s+and payment_status = 'unpaid'/);
+ assert.doesNotMatch(statusAwarePriceSetter,/where id = p_order_id\s+and status in \('pending_admin_review','awaiting_payment'\)/);
+ assert.match(statusAwarePriceSetter,/and status in \('price_review','awaiting_payment'\)/);
+ assert.match(rejectQuote,/where id = p_order_id and status = 'pending_admin_review'/);
+ assert.match(paymentApply,/status in \('approved','awaiting_payment'\)/);
+ assert.match(paymentApply,/payment_status='unpaid'/);
+ assert.doesNotMatch(rejectQuote,/where id = p_order_id and status in \([^)]*cancelled/);
+ assert.doesNotMatch(paymentApply,/status in \([^)]*cancelled/);
 });
 
 test("an approved or awaiting-payment delivery exposes secure checkout to its customer",()=>{
